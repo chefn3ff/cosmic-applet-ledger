@@ -1,38 +1,11 @@
-.cargo/
-.codex
-.omo/
-.opencode/
-.slim/
-.flatpak-builder/
-.scratch/
-issues/
-build-dir/
-repo/
-dist/
-*.pdb
-**/*.rs.bk
-debug/
-target/
-graphify-out/
-vendor/
-vendor.tar
-make_screenshot.py
-scripts/run_issues.py
-scripts/update-store-preview.sh
-fixtures/**/__pycache__/
-debian/*
-!debian/changelog
-!debian/control
-!debian/copyright
-!debian/install
-!debian/rules
-!debian/source
-docs/agents
-docs/RTK.md
-docs/research/
-docs/superpowers/
-docs/todo.md
+/target
 
-# Private project ISA (public repo)
-ISA.md
-ISA.html
+# `just vendor`
+/.cargo/
+/vendor/
+/vendor.tar
+
+# `just flatpak-build`
+/.flatpak-builder/
+/build-dir/
+/repo/
