@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 
 mod account;
+pub mod api_log;
 pub mod buckets;
 pub mod code_assist;
 mod host_session;
@@ -38,7 +39,7 @@ pub async fn fetch(
     account_dir: PathBuf,
     hd: Option<String>,
 ) -> Result<UsageSnapshot, GeminiError> {
-    fetch_at(
+    fetch_with_usage(
         client,
         account_id,
         account_dir,
@@ -49,8 +50,35 @@ pub async fn fetch(
             token: oauth::TOKEN_ENDPOINT,
             cloud_resource_manager: code_assist::CLOUD_RESOURCE_MANAGER_PROJECTS_URL,
         },
+        api_log::read_api_usage(),
     )
     .await
+}
+
+/// The quota fetch plus the API-key charts from the local log. Google has no
+/// usage endpoint for API keys; tools that call the Gemini API log each call.
+async fn fetch_with_usage(
+    client: &reqwest::Client,
+    account_id: &str,
+    account_dir: PathBuf,
+    hd: Option<String>,
+    endpoints: FetchEndpoints<'_>,
+    usage: api_log::ApiUsage,
+) -> Result<UsageSnapshot, GeminiError> {
+    let email = account_dir.parent().and_then(|root| {
+        ProviderAccountStorage::new(root)
+            .load_metadata(account_id)
+            .ok()
+            .map(|metadata| metadata.email)
+            .filter(|email| !email.is_empty())
+    });
+    let storage_root = account_dir.parent().map(PathBuf::from);
+    let quota = fetch_at(client, account_id, account_dir, hd, endpoints).await;
+    let merged = api_log::merge(quota, usage, email, Utc::now());
+    if let (Ok(snapshot), Some(root)) = (&merged, storage_root) {
+        let _ = ProviderAccountStorage::new(&root).save_snapshot(account_id, snapshot);
+    }
+    merged
 }
 
 async fn fetch_at(
@@ -521,6 +549,60 @@ mod tests {
         .unwrap_err();
         assert!(matches!(error, GeminiError::NoCloudaicompanionProject));
         assert!(error.to_string().contains("gemini"));
+        handle.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn quota_403_with_api_log_shows_api_charts() {
+        let temp = tempfile::tempdir().unwrap();
+        let storage = ProviderAccountStorage::new(temp.path());
+        let (account_id, account_dir) = create_account(&storage, Utc::now() + Duration::hours(1));
+        let log = temp.path().join(api_log::API_LOG_FILE);
+        let now = chrono::Local::now().to_rfc3339();
+        std::fs::write(
+            &log,
+            format!("{{\"ts\":\"{now}\",\"model\":\"gemini-4-neon\",\"total\":42}}\n"),
+        )
+        .unwrap();
+        let (base_url, handle) = server(vec![
+            MockResponse {
+                method: "POST",
+                path: "/load",
+                status: 200,
+                body: load_body("free-tier", "proj-1"),
+            },
+            MockResponse {
+                method: "POST",
+                path: "/quota",
+                status: 403,
+                body: r#"{"error":{"code":403}}"#.to_string(),
+            },
+        ])
+        .await;
+
+        let snapshot = fetch_with_usage(
+            &reqwest::Client::new(),
+            &account_id,
+            account_dir,
+            None,
+            FetchEndpoints {
+                load_code_assist: &format!("{base_url}/load"),
+                retrieve_user_quota: &format!("{base_url}/quota"),
+                token: &format!("{base_url}/token"),
+                cloud_resource_manager: &format!("{base_url}/projects"),
+            },
+            api_log::read_api_usage_from(&log),
+        )
+        .await
+        .unwrap();
+
+        assert!(snapshot.windows.is_empty());
+        assert_eq!(snapshot.source, "API key (local log)");
+        let today = snapshot.tokens_by_day.iter().find(|d| d.is_today).unwrap();
+        assert_eq!(today.token_count, 42);
+        assert_eq!(snapshot.tokens_by_model[0].model_name, "Gemini 4 Neon");
+        assert_eq!(snapshot.identity.email.as_deref(), Some("user@example.com"));
+        assert_eq!(std::fs::read_to_string(&log).unwrap().lines().count(), 1);
         handle.await.unwrap();
     }
 

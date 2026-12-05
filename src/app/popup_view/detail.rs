@@ -168,8 +168,11 @@ fn account_body_items<'a>(
 
     let snapshot = active_snapshot_for_account(account, provider);
     if let Some(snapshot) = snapshot {
-        // 1. Session & Weekly Limits ONLY
-        items.push(limits_section(snapshot));
+        // 1. Session & Weekly Limits ONLY (none for usage that has no limits,
+        // such as Gemini API-key calls read from the local log)
+        if !snapshot.windows.is_empty() || snapshot.provider_cost.is_some() {
+            items.push(limits_section(snapshot));
+        }
 
         // 2. TOKENS BY DAY (only for providers that report daily token data)
         if !snapshot.tokens_by_day.is_empty() {

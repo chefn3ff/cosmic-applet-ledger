@@ -51,7 +51,7 @@ Full history: [CHANGELOG.md](CHANGELOG.md).
 | <img src="resources/readme/providers/cursor.svg" alt="" width="16" height="16"> Cursor | The Cursor IDE's local sign-in | Total and API usage |
 | <img src="resources/readme/providers/elevenlabs.svg" alt="" width="16" height="16"> ElevenLabs | API key | Monthly credits, reset time, credits by key |
 | <img src="resources/readme/providers/fish.svg" alt="" width="16" height="16"> Fish Audio | API key | API credit left of what you have topped up |
-| <img src="resources/readme/providers/gemini.png" alt="" width="16" height="16"> Gemini | Google (browser), enable manually | Pro, Flash and Lite quota |
+| <img src="resources/readme/providers/gemini.png" alt="" width="16" height="16"> Gemini | Google (browser), enable manually | Pro, Flash and Lite quota; API-key tokens by day and model from a local log |
 | <img src="resources/readme/providers/grok.svg" alt="" width="16" height="16"> Grok | xAI (browser) or Grok CLI import | Weekly credit usage |
 | <img src="resources/readme/providers/kimi.svg" alt="" width="16" height="16"> Kimi | API key | Weekly and rate-limit windows |
 | <img src="resources/readme/providers/minimax.png" alt="" width="16" height="16"> Minimax | API key | 5-hour and weekly windows |
@@ -181,6 +181,8 @@ Ledger also reads, and never changes:
 - `~/.local/share/opencode/auth.json`: to prefill account forms, for OpenCode imports, and when an imported Codex account needs a fresh token.
 
 - The Cursor IDE's local sign-in, when you scan for Cursor accounts.
+
+- `~/.local/state/cosmic-applet-ledger/gemini-api-usage.jsonl`: Gemini API-key usage. Google has no usage endpoint for an AI Studio API key, so a tool that calls the Gemini API can append one line per call, and the Gemini card shows the last seven days as tokens by day and model. Each line is `{"ts":"2026-12-05T14:02:11Z","model":"gemini-2.5-flash","total":1234}`: an RFC 3339 time, the model id, and the response's `usageMetadata.totalTokenCount`. When the Code Assist quota is unavailable (for example a 403 on an account that never used the Gemini CLI), the card shows these charts alone.
 
 Accounts imported from the Grok CLI or OpenCode are never refreshed by Ledger. Refreshing a copied sign-in would rotate it and sign the original tool out, so Ledger keeps no refresh token for them and uses the tool's current token instead. If that token has expired too, the card asks you to open the tool once (or sign in to that provider in Ledger).
 
