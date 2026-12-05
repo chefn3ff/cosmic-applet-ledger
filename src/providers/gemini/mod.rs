@@ -50,7 +50,7 @@ pub async fn fetch(
             token: oauth::TOKEN_ENDPOINT,
             cloud_resource_manager: code_assist::CLOUD_RESOURCE_MANAGER_PROJECTS_URL,
         },
-        api_log::read_api_usage(),
+        api_log::api_log_path(),
     )
     .await
 }
@@ -63,7 +63,7 @@ async fn fetch_with_usage(
     account_dir: PathBuf,
     hd: Option<String>,
     endpoints: FetchEndpoints<'_>,
-    usage: api_log::ApiUsage,
+    log_path: PathBuf,
 ) -> Result<UsageSnapshot, GeminiError> {
     let email = account_dir.parent().and_then(|root| {
         ProviderAccountStorage::new(root)
@@ -74,6 +74,10 @@ async fn fetch_with_usage(
     });
     let storage_root = account_dir.parent().map(PathBuf::from);
     let quota = fetch_at(client, account_id, account_dir, hd, endpoints).await;
+    // A file read, so it runs on a blocking thread, never the async worker.
+    let usage = tokio::task::spawn_blocking(move || api_log::read_api_usage_from(&log_path))
+        .await
+        .unwrap_or_default();
     let merged = api_log::merge(quota, usage, email, Utc::now());
     if let (Ok(snapshot), Some(root)) = (&merged, storage_root) {
         let _ = ProviderAccountStorage::new(&root).save_snapshot(account_id, snapshot);
@@ -580,29 +584,137 @@ mod tests {
         ])
         .await;
 
+        let before = std::fs::read(&log).unwrap();
         let snapshot = fetch_with_usage(
             &reqwest::Client::new(),
             &account_id,
             account_dir,
             None,
-            FetchEndpoints {
-                load_code_assist: &format!("{base_url}/load"),
-                retrieve_user_quota: &format!("{base_url}/quota"),
-                token: &format!("{base_url}/token"),
-                cloud_resource_manager: &format!("{base_url}/projects"),
-            },
-            api_log::read_api_usage_from(&log),
+            endpoints_at(&base_url),
+            log.clone(),
         )
         .await
         .unwrap();
 
         assert!(snapshot.windows.is_empty());
-        assert_eq!(snapshot.source, "API key (local log)");
+        assert_eq!(snapshot.source, api_log::SOURCE);
         let today = snapshot.tokens_by_day.iter().find(|d| d.is_today).unwrap();
         assert_eq!(today.token_count, 42);
         assert_eq!(snapshot.tokens_by_model[0].model_name, "Gemini 4 Neon");
         assert_eq!(snapshot.identity.email.as_deref(), Some("user@example.com"));
-        assert_eq!(std::fs::read_to_string(&log).unwrap().lines().count(), 1);
+        assert_eq!(std::fs::read(&log).unwrap(), before);
+        handle.await.unwrap();
+    }
+
+    fn endpoints_at(base_url: &str) -> FetchEndpoints<'static> {
+        let leak = |path: &str| -> &'static str {
+            Box::leak(format!("{base_url}{path}").into_boxed_str())
+        };
+        FetchEndpoints {
+            load_code_assist: leak("/load"),
+            retrieve_user_quota: leak("/quota"),
+            token: leak("/token"),
+            cloud_resource_manager: leak("/projects"),
+        }
+    }
+
+    fn today_line(model: &str, total: u64) -> String {
+        let now = chrono::Local::now().to_rfc3339();
+        format!("{{\"ts\":\"{now}\",\"model\":\"{model}\",\"total\":{total}}}\n")
+    }
+
+    #[tokio::test]
+    async fn quota_503_with_api_log_stays_an_error_and_keeps_the_saved_snapshot() {
+        let temp = tempfile::tempdir().unwrap();
+        let storage = ProviderAccountStorage::new(temp.path());
+        let (account_id, account_dir) = create_account(&storage, Utc::now() + Duration::hours(1));
+        let prior = UsageSnapshot {
+            provider: ProviderId::Gemini,
+            source: "OAuth".to_string(),
+            updated_at: Utc::now(),
+            headline: UsageHeadline::first_available(&[]),
+            windows: Vec::new(),
+            provider_cost: None,
+            extra_usage: None,
+            identity: ProviderIdentity::default(),
+            tokens_by_day: Vec::new(),
+            tokens_by_model: Vec::new(),
+            credits_by_key: Vec::new(),
+        };
+        storage.save_snapshot(&account_id, &prior).unwrap();
+        let log = temp.path().join(api_log::API_LOG_FILE);
+        std::fs::write(&log, today_line("gemini-4-neon", 42)).unwrap();
+        let (base_url, handle) = server(vec![
+            MockResponse {
+                method: "POST",
+                path: "/load",
+                status: 200,
+                body: load_body("free-tier", "proj-1"),
+            },
+            MockResponse {
+                method: "POST",
+                path: "/quota",
+                status: 503,
+                body: r#"{"error":{"code":503}}"#.to_string(),
+            },
+        ])
+        .await;
+
+        let error = fetch_with_usage(
+            &reqwest::Client::new(),
+            &account_id,
+            account_dir,
+            None,
+            endpoints_at(&base_url),
+            log,
+        )
+        .await
+        .unwrap_err();
+
+        assert!(matches!(error, GeminiError::QuotaHttp { status: 503 }));
+        assert_eq!(storage.load_snapshot(&account_id).unwrap(), Some(prior));
+        handle.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn production_log_path_is_read_and_never_written() {
+        let _env = crate::test_support::test_env();
+        let log = api_log::api_log_path();
+        std::fs::create_dir_all(log.parent().unwrap()).unwrap();
+        std::fs::write(&log, today_line("models/gemini-4-neon", 7)).unwrap();
+        let before = std::fs::read(&log).unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        let storage = ProviderAccountStorage::new(temp.path());
+        let (account_id, account_dir) = create_account(&storage, Utc::now() + Duration::hours(1));
+        let (base_url, handle) = server(vec![
+            MockResponse {
+                method: "POST",
+                path: "/load",
+                status: 200,
+                body: load_body("free-tier", "proj-1"),
+            },
+            MockResponse {
+                method: "POST",
+                path: "/quota",
+                status: 403,
+                body: r#"{"error":{"code":403}}"#.to_string(),
+            },
+        ])
+        .await;
+
+        let snapshot = fetch_with_usage(
+            &reqwest::Client::new(),
+            &account_id,
+            account_dir,
+            None,
+            endpoints_at(&base_url),
+            api_log::api_log_path(),
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(snapshot.tokens_by_model[0].model_name, "Gemini 4 Neon");
+        assert_eq!(std::fs::read(&log).unwrap(), before);
         handle.await.unwrap();
     }
 
