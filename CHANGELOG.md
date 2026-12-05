@@ -18,6 +18,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   IPv6 keep working over `127.0.0.1`.
 
 ### Fixed
+- Signing an account in again from one panel now clears its "re-auth
+  needed" state everywhere. With a panel on each monitor, the panel that
+  refreshes kept skipping the account until Ledger was restarted.
 - Opening a link in the browser no longer leaves a defunct `xdg-open`
   process behind for the rest of the session.
 - An unused Gemini model that Google reports as empty with a 1970 reset time

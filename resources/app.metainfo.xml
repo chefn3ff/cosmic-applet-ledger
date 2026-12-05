@@ -62,7 +62,7 @@
   <releases>
     <release type="stable" version="0.7.1" date="2026-12-05">
       <description>
-        <p>Security and bug fixes from a code review: sign-in secrets always come from OS randomness, sign-in callbacks can no longer be intercepted on the IPv6 loopback, browser launches no longer leave defunct processes, and an unused Gemini model no longer shows its family as 100% used.</p>
+        <p>Security and bug fixes from a code review: sign-in secrets always come from OS randomness, sign-in callbacks can no longer be intercepted on the IPv6 loopback, browser launches no longer leave defunct processes, an unused Gemini model no longer shows its family as 100% used, and re-authenticating an account from one panel now takes effect on every panel.</p>
       </description>
     </release>
     <release type="stable" version="0.7.0" date="2026-12-05">

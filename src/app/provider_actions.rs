@@ -518,8 +518,14 @@ impl AppModel {
             managed_account_count = managed_account_count(&config),
             "config watcher update applied"
         );
+        let reauthenticated = config.reauthenticated_since(&self.config);
         self.config = config;
         runtime::reconcile_state(&self.config, &self.detection, &mut self.state);
+        // A sign-in in another panel's process only reaches this one through
+        // the config; clear the stale "re-auth needed" state so it refreshes.
+        for (provider, account_id) in &reauthenticated {
+            runtime::mark_account_reauthenticated(&mut self.state, *provider, account_id);
+        }
         demo_env::apply(&self.config, &mut self.state);
         self.selected_provider = select_provider(self.config.selected_provider, &self.state);
         self.persist_runtime_if_owner("external_config_update");

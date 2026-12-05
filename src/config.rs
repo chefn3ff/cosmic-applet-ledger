@@ -251,6 +251,55 @@ fn default_gemini_enablement() -> ProviderEnablement {
 }
 
 impl Config {
+    /// Each managed account's last sign-in time, by provider and account id.
+    #[must_use]
+    pub fn account_auth_times(&self) -> Vec<(ProviderId, &str, Option<DateTime<Utc>>)> {
+        macro_rules! times {
+            ($($list:ident => $provider:ident),+ $(,)?) => {{
+                let mut out = Vec::new();
+                $(out.extend(self.$list.iter().map(|a| {
+                    (ProviderId::$provider, a.id.as_str(), a.last_authenticated_at)
+                }));)+
+                out
+            }};
+        }
+        times!(
+            antigravity_managed_accounts => Antigravity,
+            claude_managed_accounts => Claude,
+            codex_managed_accounts => Codex,
+            copilot_managed_accounts => Copilot,
+            cursor_managed_accounts => Cursor,
+            elevenlabs_managed_accounts => ElevenLabs,
+            fish_managed_accounts => Fish,
+            gemini_managed_accounts => Gemini,
+            grok_managed_accounts => Grok,
+            kimi_managed_accounts => Kimi,
+            minimax_managed_accounts => Minimax,
+            opencode_go_managed_accounts => OpenCodeGo,
+            openrouter_managed_accounts => OpenRouter,
+            zai_managed_accounts => Zai,
+        )
+    }
+
+    /// Accounts signed in again since `previous`: their last sign-in time
+    /// moved forward. A sign-in done by another Ledger process (one per
+    /// panel) shows up here through the config watcher.
+    #[must_use]
+    pub fn reauthenticated_since(&self, previous: &Self) -> Vec<(ProviderId, String)> {
+        let before = previous.account_auth_times();
+        self.account_auth_times()
+            .into_iter()
+            .filter(|(provider, id, now)| {
+                let earlier = before
+                    .iter()
+                    .find(|(p, i, _)| p == provider && i == id)
+                    .and_then(|(_, _, t)| *t);
+                now.is_some() && *now > earlier
+            })
+            .map(|(provider, id, _)| (provider, id.to_string()))
+            .collect()
+    }
+
     #[must_use]
     pub fn provider_enablement(&self, provider: ProviderId) -> ProviderEnablement {
         match provider {

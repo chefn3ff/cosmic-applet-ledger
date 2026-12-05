@@ -518,6 +518,70 @@ fn partial_config_update_preserves_locally_written_account() {
 }
 
 #[test]
+fn reauth_in_another_process_clears_action_required_here() {
+    let _env = crate::test_support::test_env();
+    let mut app = test_app(None);
+    let mut account = codex_account("codex-1");
+    account.last_authenticated_at = Some(Utc::now() - chrono::Duration::days(3));
+    app.config.codex_managed_accounts = vec![account.clone()];
+    app.config.selected_codex_account_ids = vec!["codex-1".to_string()];
+    crate::runtime::reconcile_state(&app.config, &app.detection, &mut app.state);
+    let mut flagged =
+        ProviderAccountRuntimeState::empty(ProviderId::Codex, "codex-1", "user@example.com");
+    flagged.auth_state = crate::model::AuthState::ActionRequired;
+    flagged.error = Some("token refused".to_string());
+    app.state.upsert_account(flagged);
+
+    // The other panel's process signed in again and wrote a newer timestamp.
+    account.last_authenticated_at = Some(Utc::now());
+    let watcher_config = Config {
+        codex_managed_accounts: vec![account],
+        selected_codex_account_ids: vec!["codex-1".to_string()],
+        ..app.config.clone()
+    };
+    app.on_config_update(watcher_config, &["codex_managed_accounts"]);
+
+    let account = app
+        .state
+        .provider_accounts
+        .iter()
+        .find(|a| a.account_id == "codex-1")
+        .expect("account kept");
+    assert_eq!(account.auth_state, crate::model::AuthState::Ready);
+    assert!(account.error.is_none());
+}
+
+#[test]
+fn a_config_update_without_reauth_keeps_action_required() {
+    let _env = crate::test_support::test_env();
+    let mut app = test_app(None);
+    let mut account = codex_account("codex-1");
+    account.last_authenticated_at = Some(Utc::now() - chrono::Duration::days(3));
+    app.config.codex_managed_accounts = vec![account.clone()];
+    app.config.selected_codex_account_ids = vec!["codex-1".to_string()];
+    crate::runtime::reconcile_state(&app.config, &app.detection, &mut app.state);
+    let mut flagged =
+        ProviderAccountRuntimeState::empty(ProviderId::Codex, "codex-1", "user@example.com");
+    flagged.auth_state = crate::model::AuthState::ActionRequired;
+    app.state.upsert_account(flagged);
+
+    account.label = "renamed".to_string();
+    let watcher_config = Config {
+        codex_managed_accounts: vec![account],
+        ..app.config.clone()
+    };
+    app.on_config_update(watcher_config, &["codex_managed_accounts"]);
+
+    let account = app
+        .state
+        .provider_accounts
+        .iter()
+        .find(|a| a.account_id == "codex-1")
+        .expect("account kept");
+    assert_eq!(account.auth_state, crate::model::AuthState::ActionRequired);
+}
+
+#[test]
 fn selecting_stale_enabled_provider_writes_provider_selected_request() {
     let _env = crate::test_support::test_env();
     let mut app = test_app(None);
