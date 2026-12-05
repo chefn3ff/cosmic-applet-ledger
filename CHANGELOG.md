@@ -5,6 +5,24 @@ All notable changes to Ledger are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.7.0] - 2026-12-05
+
+### Added
+- Gemini API-key usage. Google has no usage endpoint for an AI Studio API
+  key, so tools that call the Gemini API can append one line per call to
+  `~/.local/state/cosmic-applet-ledger/gemini-api-usage.jsonl`, and the
+  Gemini card shows the last seven days as tokens by day and by model. The
+  log covers every call on the machine, so it shows on every Gemini account.
+  Ledger only reads the file. The README has the line format.
+
+### Changed
+- A Gemini account with no Code Assist quota (a 403 or 404, or no Code
+  Assist project, as on an account that never used the Gemini CLI) shows the
+  API charts instead of an error when the log exists. Sign-in, rate-limit,
+  storage, server and network errors still show as errors.
+- A card with no limits and no credit balance no longer draws an empty
+  LIMITS section.
+
 ## [0.6.1] - 2026-11-15
 
 ### Fixed
