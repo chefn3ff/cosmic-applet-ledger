@@ -5,6 +5,29 @@ All notable changes to Ledger are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.7.2] - 2026-12-05
+
+### Fixed
+- A refresh that finishes after you delete an account no longer recreates
+  its folder and writes its tokens back to disk.
+- Tokens held after a failed save can no longer replace newer tokens saved
+  in the meantime, aren't held for an account that can't be saved to, and
+  are dropped when the account is deleted.
+- If the browser tab closes after a sign-in's token exchange, the new tokens
+  are kept instead of the sign-in failing (Codex, Gemini, Antigravity, Grok).
+- After a sign-in merges into an existing account for the same email, Ledger
+  selects the account that remains, and a merge never selects it twice.
+- A Google token response with an absurd expiry can no longer crash Ledger,
+  and one with an empty token is rejected.
+- A file where an account folder belongs is reported as such, and its
+  permissions are left alone.
+- Private folders are created owner-only from the start.
+- `just screenshots` stops with a clear message when frosted windows are on,
+  instead of writing a bad crop.
+
+### Documentation
+- The README says the code xAI's sign-in page shows isn't needed.
+
 ## [0.7.1] - 2026-12-05
 
 ### Security

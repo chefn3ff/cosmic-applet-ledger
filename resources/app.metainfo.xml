@@ -60,6 +60,11 @@
     <keyword>Applet</keyword>
   </keywords>
   <releases>
+    <release type="stable" version="0.7.2" date="2026-12-05">
+      <description>
+        <p>Fixes from a code review: deleted accounts stay deleted when a refresh finishes late, tokens are never lost to a failed save or a closed browser tab, sign-ins select the right account after a merge, and bad token responses can no longer crash Ledger.</p>
+      </description>
+    </release>
     <release type="stable" version="0.7.1" date="2026-12-05">
       <description>
         <p>Security and bug fixes from a code review: sign-in secrets always come from OS randomness, sign-in callbacks can no longer be intercepted on the IPv6 loopback, browser launches no longer leave defunct processes, an unused Gemini model no longer shows its family as 100% used, and re-authenticating an account from one panel now takes effect on every panel.</p>
