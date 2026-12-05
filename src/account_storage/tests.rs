@@ -261,37 +261,102 @@ fn managed_account_storage_repairs_directory_and_file_permissions() {
     assert_eq!(mode(&stored.account_dir.join(TOKENS_FILE)), 0o600);
 }
 
+fn new_claude(tokens: ProviderAccountTokens) -> NewProviderAccount {
+    NewProviderAccount {
+        provider: ProviderId::Claude,
+        email: "person@example.com".to_string(),
+        provider_account_id: None,
+        organization_id: None,
+        organization_name: None,
+        tokens,
+        snapshot: None,
+    }
+}
+
+/// C43, C42.2: a refresh that finishes after the account was deleted must not
+/// bring its folder (and live tokens) back, or hold the tokens for a retry.
 #[test]
-fn save_snapshot_recreates_missing_account_directory() {
+fn saves_to_a_deleted_account_fail_and_create_nothing() {
     let storage = ProviderAccountStorage::new(test_dir("save-missing-dir"));
-    let stored = storage
-        .create_account(NewProviderAccount {
-            provider: ProviderId::Claude,
-            email: "person@example.com".to_string(),
-            provider_account_id: None,
-            organization_id: None,
-            organization_name: None,
-            tokens: tokens(),
-            snapshot: None,
-        })
-        .unwrap();
+    let stored = storage.create_account(new_claude(tokens())).unwrap();
+    let account_id = stored.account_ref.account_id.clone();
 
     fs::remove_dir_all(&stored.account_dir).unwrap();
-    assert!(!stored.account_dir.exists());
 
-    storage
-        .save_snapshot(&stored.account_ref.account_id, &snapshot())
-        .unwrap();
-    storage
-        .save_tokens(&stored.account_ref.account_id, &tokens())
-        .unwrap();
-    storage
-        .save_metadata(&stored.account_ref.account_id, &stored.metadata)
-        .unwrap();
+    let missing = |result: Result<(), AccountStorageError>| {
+        matches!(
+            result,
+            Err(AccountStorageError::MissingAccountDirectory { .. })
+        )
+    };
+    assert!(missing(storage.save_snapshot(&account_id, &snapshot())));
+    assert!(missing(storage.save_tokens(&account_id, &tokens())));
+    assert!(missing(
+        storage.save_metadata(&account_id, &stored.metadata)
+    ));
+    assert!(
+        !stored.account_dir.exists(),
+        "a save recreated the deleted account"
+    );
+    assert!(
+        !lock_unsaved_tokens().contains_key(&storage.root.join(&account_id)),
+        "tokens for a deleted account were held for retry"
+    );
+}
 
-    assert!(stored.account_dir.join(SNAPSHOT_FILE).exists());
-    assert!(stored.account_dir.join(TOKENS_FILE).exists());
-    assert!(stored.account_dir.join(METADATA_FILE).exists());
+/// C42.3: deleting an account whose folder is already gone still drops tokens
+/// held from an earlier failed save.
+#[test]
+fn deleting_a_missing_account_drops_its_held_tokens() {
+    let storage = ProviderAccountStorage::new(test_dir("delete-held"));
+    let stored = storage.create_account(new_claude(tokens())).unwrap();
+    let account_id = stored.account_ref.account_id.clone();
+    let key = storage.root.join(&account_id);
+    lock_unsaved_tokens().insert(key.clone(), tokens());
+    fs::remove_dir_all(&stored.account_dir).unwrap();
+
+    assert!(!storage.delete_account(&account_id).unwrap());
+    assert!(!lock_unsaved_tokens().contains_key(&key));
+}
+
+/// C42.1: after a held copy is written, it is only forgotten if no newer
+/// copy was held in the meantime.
+#[test]
+fn a_newer_held_copy_survives_the_retry_of_an_older_one() {
+    let key = test_dir("held-race").join("claude-1");
+    let mut older = tokens();
+    older.refresh_token = "older".to_string();
+    let mut newer = tokens();
+    newer.refresh_token = "newer".to_string();
+    lock_unsaved_tokens().insert(key.clone(), newer.clone());
+
+    forget_held_tokens(&key, &older);
+    assert_eq!(lock_unsaved_tokens().get(&key), Some(&newer));
+
+    forget_held_tokens(&key, &newer);
+    assert!(!lock_unsaved_tokens().contains_key(&key));
+}
+
+/// C46: a regular file where an account folder belongs is refused and its
+/// permissions are left alone.
+#[cfg(unix)]
+#[test]
+fn a_file_at_an_account_path_is_refused_and_left_untouched() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = test_dir("account-path-file");
+    let storage = ProviderAccountStorage::new(&root);
+    fs::create_dir_all(&root).unwrap();
+    let path = root.join("claude-1");
+    fs::write(&path, b"not a folder").unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+
+    let error = storage.load_metadata("claude-1").unwrap_err();
+    assert!(
+        matches!(error, AccountStorageError::NotDirectory { .. }),
+        "{error:?}"
+    );
+    let mode = fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode, 0o644, "the file's permissions were changed");
 }
 
 #[test]

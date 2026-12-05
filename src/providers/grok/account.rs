@@ -214,6 +214,7 @@ pub fn dedupe_managed_accounts(config: &mut Config) -> bool {
         deduped.push(account);
     }
 
+    crate::account_selection::dedupe_selected_ids(&mut selected_ids);
     let changed = deduped.len() != original_len || selected_ids != original_selected;
     config.grok_managed_accounts = deduped;
     config.selected_grok_account_ids = selected_ids;

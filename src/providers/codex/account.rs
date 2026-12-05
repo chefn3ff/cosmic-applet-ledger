@@ -126,9 +126,34 @@ pub fn apply_login_account(config: &mut Config, account: ManagedCodexAccountConf
     config
         .codex_managed_accounts
         .retain(|existing| existing.id != account_id);
+    let incoming_email = account.email.clone();
+    let incoming_workspace = account.provider_account_id.clone();
     config.codex_managed_accounts.push(account);
     dedupe_managed_accounts(config);
-    select_account_after_login(config, ProviderId::Codex, account_id);
+    // Dedupe may have folded the new account into an older one for the same
+    // identity; select whichever survived, never an id that's gone.
+    let selected_id = if config
+        .codex_managed_accounts
+        .iter()
+        .any(|a| a.id == account_id)
+    {
+        account_id
+    } else {
+        config
+            .codex_managed_accounts
+            .iter()
+            .find(|existing| {
+                incoming_email.is_some()
+                    && same_identity(
+                        existing.email.as_deref(),
+                        existing.provider_account_id.as_deref(),
+                        incoming_email.as_deref().map(normalized_email).as_deref(),
+                        incoming_workspace.as_deref(),
+                    )
+            })
+            .map_or(account_id, |survivor| survivor.id.clone())
+    };
+    select_account_after_login(config, ProviderId::Codex, selected_id);
 }
 
 pub fn normalized_email(email: &str) -> String {
@@ -203,6 +228,7 @@ fn dedupe_managed_accounts(config: &mut Config) -> bool {
     }
 
     selected_ids.retain(|id| id != "system");
+    crate::account_selection::dedupe_selected_ids(&mut selected_ids);
     let changed = deduped.len() != original_len || selected_ids != original_selected;
     config.codex_managed_accounts = deduped;
     config.selected_codex_account_ids = selected_ids;

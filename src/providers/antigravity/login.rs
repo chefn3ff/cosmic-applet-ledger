@@ -285,7 +285,9 @@ async fn handle_callback(
         &code,
     )
     .await?;
-    write_response(stream, 200, "text/html; charset=utf-8", SUCCESS_PAGE_BODY).await?;
+    // The code is spent and the tokens are ours: a browser tab that closed
+    // before the success page arrived must not cost them.
+    let _ = write_response(stream, 200, "text/html; charset=utf-8", SUCCESS_PAGE_BODY).await;
     Ok(Some(tokens))
 }
 

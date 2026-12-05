@@ -39,9 +39,25 @@ pub fn apply_login_account(config: &mut Config, account: ManagedAntigravityAccou
     config
         .antigravity_managed_accounts
         .retain(|existing| existing.id != account_id);
+    let incoming_email = account.email.clone();
     config.antigravity_managed_accounts.push(account);
     dedupe_managed_accounts(config);
-    select_account_after_login(config, ProviderId::Antigravity, account_id);
+    // Dedupe may have folded the new account into an older one for the same
+    // identity; select whichever survived, never an id that's gone.
+    let selected_id = if config
+        .antigravity_managed_accounts
+        .iter()
+        .any(|a| a.id == account_id)
+    {
+        account_id
+    } else {
+        config
+            .antigravity_managed_accounts
+            .iter()
+            .find(|existing| normalized_email(&existing.email) == normalized_email(&incoming_email))
+            .map_or(account_id, |survivor| survivor.id.clone())
+    };
+    select_account_after_login(config, ProviderId::Antigravity, selected_id);
 }
 
 pub fn sync_managed_accounts(config: &mut Config) -> bool {
@@ -97,6 +113,7 @@ fn dedupe_managed_accounts(config: &mut Config) -> bool {
         deduped.push(account);
     }
 
+    crate::account_selection::dedupe_selected_ids(&mut selected_ids);
     let changed = deduped.len() != original_len || selected_ids != original_selected;
     config.antigravity_managed_accounts = deduped;
     config.selected_antigravity_account_ids = selected_ids;

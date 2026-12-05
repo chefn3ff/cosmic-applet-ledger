@@ -70,21 +70,31 @@ struct RawTokenResponse {
 }
 crate::redact::redacted_debug!(RawTokenResponse { expires_in, scope } secret { access_token, refresh_token, id_token });
 
+/// `now` plus `seconds`, without panicking on a value too large for a
+/// duration or a date: a non-positive or absurd expiry counts as one hour.
+fn expiry_after(now: DateTime<Utc>, seconds: i64) -> DateTime<Utc> {
+    Some(seconds)
+        .filter(|seconds| *seconds > 0)
+        .and_then(Duration::try_seconds)
+        .and_then(|duration| now.checked_add_signed(duration))
+        .unwrap_or(now + Duration::hours(1))
+}
+
 pub fn parse_token_response(raw: &str) -> Result<GoogleOAuthTokens, String> {
     let parsed: RawTokenResponse = serde_json::from_str(raw)
         .map_err(|error| format!("failed to decode Google OAuth token response: {error}"))?;
-    let access_token = parsed.access_token;
+    let access_token = Some(parsed.access_token)
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| "Google OAuth response missing access_token".to_string())?;
     let refresh_token = parsed
         .refresh_token
+        .filter(|value| !value.is_empty())
         .ok_or_else(|| "Google OAuth response missing refresh_token".to_string())?;
     let id_token = parsed
         .id_token
+        .filter(|value| !value.is_empty())
         .ok_or_else(|| "Google OAuth response missing id_token".to_string())?;
-    let now = Utc::now();
-    let expires_at = parsed
-        .expires_in
-        .map(|seconds| now + Duration::seconds(seconds))
-        .unwrap_or(now + Duration::hours(1));
+    let expires_at = expiry_after(Utc::now(), parsed.expires_in.unwrap_or(3600));
     Ok(GoogleOAuthTokens {
         access_token,
         refresh_token,
@@ -230,7 +240,7 @@ pub fn parse_refresh_response(
     Ok(GoogleRefreshedTokens {
         access_token,
         refresh_token,
-        expires_at: now + Duration::seconds(expires_in),
+        expires_at: expiry_after(now, expires_in),
         scope: split_scope(parsed.scope.as_deref()),
     })
 }
@@ -284,6 +294,48 @@ pub use super::url_query::percent_decode;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// C48.1: an absurd expiry from a bad proxy or endpoint can't crash Ledger.
+    #[test]
+    fn absurd_expires_in_never_panics() {
+        for seconds in [i64::MAX, i64::MAX / 1000, 1i64 << 60] {
+            let raw = format!(
+                r#"{{"access_token":"a","refresh_token":"r","id_token":"i","expires_in":{seconds}}}"#
+            );
+            let parsed = std::panic::catch_unwind(|| parse_token_response(&raw));
+            assert!(
+                parsed.is_ok(),
+                "sign-in parse panicked on expires_in={seconds}"
+            );
+            let refreshed = std::panic::catch_unwind(|| {
+                parse_refresh_response(
+                    &format!(r#"{{"access_token":"a","expires_in":{seconds}}}"#),
+                    "r",
+                    Utc::now(),
+                )
+            });
+            assert!(
+                refreshed.is_ok(),
+                "refresh parse panicked on expires_in={seconds}"
+            );
+        }
+    }
+
+    /// C48.2: a sign-in response with an empty token is refused, not stored.
+    #[test]
+    fn empty_sign_in_tokens_are_rejected() {
+        for raw in [
+            r#"{"access_token":"","refresh_token":"r","id_token":"i"}"#,
+            r#"{"access_token":"a","refresh_token":"","id_token":"i"}"#,
+            r#"{"access_token":"a","refresh_token":"r","id_token":""}"#,
+        ] {
+            assert!(parse_token_response(raw).is_err(), "accepted {raw}");
+        }
+        assert!(
+            parse_token_response(r#"{"access_token":"a","refresh_token":"r","id_token":"i"}"#)
+                .is_ok()
+        );
+    }
     use chrono::TimeZone;
 
     fn fixed_now() -> DateTime<Utc> {

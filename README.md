@@ -147,6 +147,8 @@ To update, pull and run `just install` again, then `pkill -x cosmic-applet-ledge
    <img src="resources/screenshots/settings.png" alt="Settings: providers, preferences and about" width="240" align="top">
    <img src="resources/screenshots/accounts.png" alt="Claude account settings" width="240" align="top">
 
+   Signing in to Grok: xAI's page may also show a code to enter in a terminal. Ledger receives the sign-in from the browser, so you can ignore the code.
+
 4. Use **⇄** to jump to another provider, and the refresh button to update right away.
 
    <img src="resources/screenshots/switch-provider.png" alt="Switch Provider list" width="240">

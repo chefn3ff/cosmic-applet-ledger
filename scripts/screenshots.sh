@@ -39,6 +39,18 @@ if [[ -z "${WAYLAND_DISPLAY:-}" ]]; then
     fi
 fi
 
+# Frosted (translucent) windows let the desktop show through the card, so its
+# background colour changes with whatever is behind it and the crop can't find
+# the card. Ask for them off instead of writing a bad crop.
+theme_dir="${XDG_CONFIG_HOME:-$HOME/.config}/cosmic/com.system76.CosmicTheme.Dark"
+for f in "$theme_dir"/v*/frosted_windows; do
+    if [[ -f "$f" && "$(tr -d '[:space:]' <"$f")" == "true" ]]; then
+        echo "frosted windows are on (${f#"$HOME"/}): turn off frosted windows in" \
+            "COSMIC Settings (Appearance) while shooting, then run again" >&2
+        exit 1
+    fi
+done
+
 work="$(mktemp -d)"
 trap 'pkill -f "^${bin}" 2>/dev/null || true; rm -rf "$work"' EXIT
 

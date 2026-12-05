@@ -2055,3 +2055,49 @@ async fn borrowed_token_with_minutes_left_is_still_used() {
 
     assert!(handle.await.unwrap()[0].contains("Bearer old-access"));
 }
+
+#[tokio::test]
+/// C45: once the code is exchanged, a browser that went away before the
+/// success page is sent must not cost the new tokens.
+async fn oauth_callback_keeps_tokens_when_the_browser_is_gone() {
+    let (base_url, handle) = mock_server(vec![MockResponse {
+        method: "POST",
+        path: "/oauth2/token",
+        status: 200,
+        headers: vec![("content-type", "application/json")],
+        body: r#"{"access_token":"token-abc","refresh_token":"ref-xyz","expires_in":3600}"#
+            .to_string(),
+    }])
+    .await;
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+        .await
+        .unwrap();
+    let addr = listener.local_addr().unwrap();
+    let mut client_stream = tokio::net::TcpStream::connect(addr).await.unwrap();
+    let req = "GET /callback?code=test-code&state=good-state HTTP/1.1\r\nHost: localhost\r\n\r\n";
+    tokio::io::AsyncWriteExt::write_all(&mut client_stream, req.as_bytes())
+        .await
+        .unwrap();
+
+    let (mut server_stream, _) = listener.accept().await.unwrap();
+    // The request can still be read, but every write back now fails.
+    tokio::io::AsyncWriteExt::shutdown(&mut server_stream)
+        .await
+        .unwrap();
+    let client = reqwest::Client::new();
+    let token_url = format!("{base_url}/oauth2/token");
+    let tokens = super::login::handle_callback(
+        &mut server_stream,
+        &client,
+        &token_url,
+        "http://127.0.0.1/callback",
+        "my-verifier",
+        "good-state",
+    )
+    .await
+    .expect("a failed success page must not fail the sign-in")
+    .expect("callback should return tokens");
+
+    assert_eq!(tokens.refresh_token, "ref-xyz");
+    assert_eq!(handle.await.unwrap().len(), 1);
+}

@@ -30,9 +30,25 @@ pub fn apply_login_account(config: &mut Config, account: ManagedGeminiAccountCon
     config
         .gemini_managed_accounts
         .retain(|existing| existing.id != account_id);
+    let incoming_email = account.email.clone();
     config.gemini_managed_accounts.push(account);
     dedupe_managed_accounts(config);
-    select_account_after_login(config, ProviderId::Gemini, account_id);
+    // Dedupe may have folded the new account into an older one for the same
+    // identity; select whichever survived, never an id that's gone.
+    let selected_id = if config
+        .gemini_managed_accounts
+        .iter()
+        .any(|a| a.id == account_id)
+    {
+        account_id
+    } else {
+        config
+            .gemini_managed_accounts
+            .iter()
+            .find(|existing| normalized_email(&existing.email) == normalized_email(&incoming_email))
+            .map_or(account_id, |survivor| survivor.id.clone())
+    };
+    select_account_after_login(config, ProviderId::Gemini, selected_id);
 }
 
 pub fn sync_managed_accounts(config: &mut Config) -> bool {
@@ -88,6 +104,7 @@ fn dedupe_managed_accounts(config: &mut Config) -> bool {
         deduped.push(account);
     }
 
+    crate::account_selection::dedupe_selected_ids(&mut selected_ids);
     let changed = deduped.len() != original_len || selected_ids != original_selected;
     config.gemini_managed_accounts = deduped;
     config.selected_gemini_account_ids = selected_ids;
@@ -142,6 +159,45 @@ fn merge_account_metadata(
 mod tests {
     use super::*;
     use std::path::PathBuf;
+
+    /// C44: a sign-in whose new account loses dedupe to an older one for the
+    /// same email selects the survivor, never an id that no longer exists.
+    #[test]
+    fn login_merged_into_an_existing_account_selects_the_survivor() {
+        let mut config = Config {
+            gemini_managed_accounts: vec![sample("gemini-A", "user@example.com")],
+            selected_gemini_account_ids: vec!["gemini-A".to_string()],
+            ..Config::default()
+        };
+
+        apply_login_account(&mut config, sample("gemini-B", "User@Example.com"));
+
+        let ids: Vec<_> = config
+            .gemini_managed_accounts
+            .iter()
+            .map(|a| a.id.as_str())
+            .collect();
+        assert_eq!(ids.len(), 1);
+        assert_eq!(config.selected_gemini_account_ids, vec![ids[0].to_string()]);
+    }
+
+    /// C44: when both duplicates were selected, the merged list names the
+    /// survivor once.
+    #[test]
+    fn dedupe_never_leaves_a_duplicate_selection() {
+        let mut config = Config {
+            gemini_managed_accounts: vec![
+                sample("gemini-A", "user@example.com"),
+                sample("gemini-B", "user@example.com"),
+            ],
+            selected_gemini_account_ids: vec!["gemini-A".to_string(), "gemini-B".to_string()],
+            ..Config::default()
+        };
+
+        sync_managed_accounts(&mut config);
+
+        assert_eq!(config.selected_gemini_account_ids.len(), 1);
+    }
 
     fn sample(id: &str, email: &str) -> ManagedGeminiAccountConfig {
         let now = Utc::now();

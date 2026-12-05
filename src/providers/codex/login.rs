@@ -256,12 +256,14 @@ async fn handle_callback(
         &code,
     )
     .await?;
-    write_response(
+    // The code is spent and the tokens are ours: a browser tab that closed
+    // before the success page arrived must not cost them.
+    let _ = write_response(
         stream,
         200,
         "Codex sign-in complete. You can close this tab.",
     )
-    .await?;
+    .await;
     Ok(Some(tokens.into_auth()))
 }
 

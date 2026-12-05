@@ -169,13 +169,13 @@ impl ProviderAccountStorage {
             antigravity_last_tier_id: None,
         };
 
-        self.write_json_file(&account_id, METADATA_FILE, &metadata)?;
-        self.write_json_file(&account_id, TOKENS_FILE, &account.tokens)?;
+        self.write_new_json_file(&account_id, METADATA_FILE, &metadata)?;
+        self.write_new_json_file(&account_id, TOKENS_FILE, &account.tokens)?;
         // A sign-in or re-import supersedes tokens held from an earlier failed save;
         // left in place, `load_tokens` would write those older tokens over these.
         lock_unsaved_tokens().remove(&self.root.join(&account_id));
         if let Some(snapshot) = account.snapshot {
-            self.write_json_file(&account_id, SNAPSHOT_FILE, &snapshot)?;
+            self.write_new_json_file(&account_id, SNAPSHOT_FILE, &snapshot)?;
         }
 
         Ok(StoredProviderAccount {
@@ -200,9 +200,11 @@ impl ProviderAccountStorage {
             }
             Ok(_) => {}
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                fs::create_dir(&account_dir).map_err(|source| AccountStorageError::CreateDir {
-                    path: account_dir.clone(),
-                    source,
+                create_dir_private(&account_dir, false).map_err(|source| {
+                    AccountStorageError::CreateDir {
+                        path: account_dir.clone(),
+                        source,
+                    }
                 })?;
             }
             Err(source) => {
@@ -234,7 +236,7 @@ impl ProviderAccountStorage {
         &self,
         account_id: &str,
     ) -> Result<ProviderAccountTokens, AccountStorageError> {
-        let key = self.root.join(account_id);
+        let key = self.account_dir(account_id)?;
         let held = lock_unsaved_tokens().get(&key).cloned();
         if let Some(tokens) = held {
             // Newer than the file on disk: use them, and try the save again.
@@ -242,7 +244,7 @@ impl ProviderAccountStorage {
                 .write_json_file(account_id, TOKENS_FILE, &tokens)
                 .is_ok()
             {
-                lock_unsaved_tokens().remove(&key);
+                forget_held_tokens(&key, &tokens);
                 tracing::info!(account_id, "saved tokens held after an earlier failed save");
             }
             return Ok(tokens);
@@ -279,12 +281,13 @@ impl ProviderAccountStorage {
         account_id: &str,
         tokens: &ProviderAccountTokens,
     ) -> Result<(), AccountStorageError> {
-        let key = self.root.join(account_id);
+        let key = self.account_dir(account_id)?;
         match self.write_json_file(account_id, TOKENS_FILE, tokens) {
             Ok(()) => {
-                lock_unsaved_tokens().remove(&key);
+                forget_held_tokens(&key, tokens);
                 Ok(())
             }
+            Err(error) if is_structural(&error) => Err(error),
             Err(error) => {
                 tracing::error!(
                     account_id,
@@ -312,13 +315,14 @@ impl ProviderAccountStorage {
     ///
     /// Returns an error when the account directory is a symlink or cannot be deleted.
     pub fn delete_account(&self, account_id: &str) -> Result<bool, AccountStorageError> {
+        // Held tokens go first, even if the folder is already gone.
+        lock_unsaved_tokens().remove(&self.account_dir(account_id)?);
         let Some(account_dir) = self.checked_existing_account_dir(account_id)? else {
             return Ok(false);
         };
         for file_name in [METADATA_FILE, TOKENS_FILE, SNAPSHOT_FILE, "api_key.txt"] {
             checked_account_file_path(&account_dir, file_name)?;
         }
-        lock_unsaved_tokens().remove(&self.root.join(account_id));
         fs::remove_dir_all(&account_dir).map_err(|source| AccountStorageError::DeleteDir {
             path: account_dir,
             source,
@@ -353,6 +357,9 @@ impl ProviderAccountStorage {
         };
         if metadata.file_type().is_symlink() {
             return Err(AccountStorageError::RefuseSymlink { path: account_dir });
+        }
+        if !metadata.is_dir() {
+            return Err(AccountStorageError::NotDirectory { path: account_dir });
         }
         let root = self.canonical_root()?;
         let canonical_account_dir =
@@ -421,14 +428,37 @@ impl ProviderAccountStorage {
         format!("{prefix}-{millis}-{}-{sequence}", std::process::id())
     }
 
+    /// Writes a file into an account that already exists. A deleted account's
+    /// folder is never recreated here (an in-flight refresh finishing after
+    /// the delete gets `MissingAccountDirectory`).
     pub fn write_json_file<T: Serialize>(
         &self,
         account_id: &str,
         file_name: &str,
         value: &T,
     ) -> Result<(), AccountStorageError> {
+        let account_dir = self.required_existing_account_dir(account_id)?;
+        self.write_json_into(&account_dir, file_name, value)
+    }
+
+    /// Writes a file while creating or replacing an account, making its folder.
+    fn write_new_json_file<T: Serialize>(
+        &self,
+        account_id: &str,
+        file_name: &str,
+        value: &T,
+    ) -> Result<(), AccountStorageError> {
         let account_dir = self.ensure_account_dir(account_id)?;
-        let path = checked_account_file_path(&account_dir, file_name)?;
+        self.write_json_into(&account_dir, file_name, value)
+    }
+
+    fn write_json_into<T: Serialize>(
+        &self,
+        account_dir: &Path,
+        file_name: &str,
+        value: &T,
+    ) -> Result<(), AccountStorageError> {
+        let path = checked_account_file_path(account_dir, file_name)?;
         let payload =
             serde_json::to_vec_pretty(value).map_err(|source| AccountStorageError::EncodeFile {
                 path: path.clone(),
@@ -523,7 +553,7 @@ impl ProviderAccountStorage {
             }
             Ok(_) => {}
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                fs::create_dir_all(&self.root).map_err(|source| {
+                create_dir_private(&self.root, true).map_err(|source| {
                     AccountStorageError::CreateDir {
                         path: self.root.clone(),
                         source,
@@ -739,7 +769,7 @@ fn read_checked_file(path: &Path) -> Result<Vec<u8>, AccountStorageError> {
 /// Returns an error when the directory cannot be created or its permissions cannot be set to
 /// `0o700`.
 pub fn create_private_dir(path: &Path) -> Result<(), AccountStorageError> {
-    fs::create_dir_all(path).map_err(|source| AccountStorageError::CreateDir {
+    create_dir_private(path, true).map_err(|source| AccountStorageError::CreateDir {
         path: path.to_path_buf(),
         source,
     })?;
@@ -810,4 +840,39 @@ pub fn read_json<T: for<'de> Deserialize<'de>>(path: &Path) -> Result<T, Account
         path: path.to_path_buf(),
         source,
     })
+}
+
+/// Forgets the held copy for `key` once `written` reached disk, but only if
+/// it is still the held copy: a newer save may have been held meanwhile.
+fn forget_held_tokens(key: &Path, written: &ProviderAccountTokens) {
+    let mut held = lock_unsaved_tokens();
+    if held.get(key) == Some(written) {
+        held.remove(key);
+    }
+}
+
+/// Failures that a retry can never fix, and that mean the tokens don't belong
+/// to a usable account folder: never hold tokens for these.
+fn is_structural(error: &AccountStorageError) -> bool {
+    matches!(
+        error,
+        AccountStorageError::InvalidAccountId
+            | AccountStorageError::RefuseSymlink { .. }
+            | AccountStorageError::OutsideStorageRoot { .. }
+            | AccountStorageError::MissingAccountDirectory { .. }
+            | AccountStorageError::NotDirectory { .. }
+    )
+}
+
+/// Creates one folder with mode 0700 from the start (no window where it is
+/// open to other users before a chmod).
+fn create_dir_private(path: &Path, recursive: bool) -> std::io::Result<()> {
+    let mut builder = fs::DirBuilder::new();
+    builder.recursive(recursive);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    builder.create(path)
 }
