@@ -578,7 +578,10 @@ fn codex_demo_windows(
 /// Only Claude (local transcripts) and OpenRouter (analytics API) report token
 /// usage, so the other demo providers show no token charts, as in real use.
 fn reports_tokens(provider: ProviderId) -> bool {
-    matches!(provider, ProviderId::Claude | ProviderId::OpenRouter)
+    matches!(
+        provider,
+        ProviderId::Claude | ProviderId::OpenRouter | ProviderId::Gemini
+    )
 }
 
 fn demo_tokens_by_day(provider: ProviderId) -> Vec<crate::model::DayTokenUsage> {
@@ -619,6 +622,11 @@ fn demo_tokens_by_model(provider: ProviderId) -> Vec<crate::model::ModelTokenUsa
         ProviderId::OpenRouter => &[
             ("google/gemini-3.8-flash", 312_600_000),
             ("anthropic/claude-sonnet-5", 124_100_000),
+        ],
+        // API-key calls read from the local Gemini API log.
+        ProviderId::Gemini => &[
+            ("Gemini 3.8 Flash", 289_700_000),
+            ("Gemini 4 Neon", 147_000_000),
         ],
         _ => &[],
     };
