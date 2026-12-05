@@ -60,6 +60,11 @@
     <keyword>Applet</keyword>
   </keywords>
   <releases>
+    <release type="stable" version="0.7.1" date="2026-12-05">
+      <description>
+        <p>Security and bug fixes from a code review: sign-in secrets always come from OS randomness, sign-in callbacks can no longer be intercepted on the IPv6 loopback, browser launches no longer leave defunct processes, and an unused Gemini model no longer shows its family as 100% used.</p>
+      </description>
+    </release>
     <release type="stable" version="0.7.0" date="2026-12-05">
       <description>
         <p>The Gemini card shows Gemini API-key usage: tokens by day and by model, read from a local log that tools calling the Gemini API append to. Accounts with no Code Assist quota now show these charts instead of an error.</p>

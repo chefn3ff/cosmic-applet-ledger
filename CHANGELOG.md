@@ -5,6 +5,27 @@ All notable changes to Ledger are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.7.1] - 2026-12-05
+
+### Security
+- Sign-in secrets (PKCE verifiers and OAuth `state`) for Claude, Codex,
+  Gemini, Antigravity and Grok come from one shared random source. If the OS
+  random source can't be read, the sign-in fails with an error instead of
+  falling back to values built from the time and process id.
+- The Codex, Gemini and Antigravity sign-in listeners hold the callback port
+  on both `127.0.0.1` and `::1`, so no other local program can take
+  `localhost` on that port and receive the sign-in code. Machines without
+  IPv6 keep working over `127.0.0.1`.
+
+### Fixed
+- Opening a link in the browser no longer leaves a defunct `xdg-open`
+  process behind for the rest of the session.
+- An unused Gemini model that Google reports as empty with a 1970 reset time
+  no longer makes its family (Pro, Flash or Lite) show 100% used.
+- `just screenshots` finds the Wayland session when run from a shell that
+  has none, searches each monitor for the demo window, says when the demo
+  failed to start, and can keep failed shots (`LEDGER_SHOT_DEBUG=1`).
+
 ## [0.7.0] - 2026-12-05
 
 ### Added
