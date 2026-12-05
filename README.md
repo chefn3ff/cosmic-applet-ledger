@@ -32,10 +32,10 @@ Ledger is built on [YapCap](https://github.com/TopiCsarno/yapcap) by Topi Csarno
 | --- | --- |
 | <img src="resources/readme/redesign.svg" alt="" width="16" height="16"> **Redesign** | A flat, minimalist popup, settings and account screens, inspired by Omarchy |
 | <img src="resources/readme/providers.svg" alt="" width="16" height="16"> **New providers** | OpenRouter, ElevenLabs and Fish Audio, on top of YapCap's eleven |
-| <img src="resources/readme/charts.svg" alt="" width="16" height="16"> **Token charts** | **TOKENS BY DAY** (last seven days) and **TOKENS BY MODEL** for Claude and OpenRouter |
+| <img src="resources/readme/charts.svg" alt="" width="16" height="16"> **Token charts** | **TOKENS BY DAY** (last seven days) and **TOKENS BY MODEL** for Claude, OpenRouter and Gemini API keys |
 | <img src="resources/readme/key.svg" alt="" width="16" height="16"> **Credits by key** | ElevenLabs credits split by API key for the current billing period |
 | <img src="resources/readme/ring.svg" alt="" width="16" height="16"> **Credit rings** | An ElevenLabs or Fish Audio credit gauge in every other provider's header; click it to swap between the two |
-| <img src="resources/readme/shield.svg" alt="" width="16" height="16"> **Hardening** | Credential files written atomically, a separate OAuth `state` for Claude sign-in, current TLS libraries, and clearer API-key errors |
+| <img src="resources/readme/shield.svg" alt="" width="16" height="16"> **Hardening** | Credential files written atomically in owner-only folders, sign-in secrets only from OS randomness, sign-in callbacks held on both loopback addresses, deleted accounts that stay deleted, current TLS libraries, and clearer API-key errors |
 | <img src="resources/readme/sync.svg" alt="" width="16" height="16"> **Sync** | Every setting change reaches every running Ledger process |
 
 Full history: [CHANGELOG.md](CHANGELOG.md).
@@ -189,6 +189,22 @@ Ledger also reads, and never changes:
 Accounts imported from the Grok CLI or OpenCode are never refreshed by Ledger. Refreshing a copied sign-in would rotate it and sign the original tool out, so Ledger keeps no refresh token for them and uses the tool's current token instead. If that token has expired too, the card asks you to open the tool once (or sign in to that provider in Ledger).
 
 Logs never contain credentials or tokens. If you find one that does, please [open an issue](https://github.com/chefn3ff/cosmic-applet-ledger/issues).
+
+## How it works
+
+Each COSMIC panel runs its own Ledger process. One of them holds a lock and is the only one that calls provider APIs and refreshes tokens; the others show the shared state. A sign-in from any panel reaches the refreshing one through the config.
+
+<img src="docs/diagrams/architecture.png" alt="Architecture: one Ledger process per panel, one refresh owner" width="760">
+
+Browser sign-ins use PKCE with a one-time `state`, both taken from OS randomness. Codex, Gemini and Antigravity redirect to `localhost`, so Ledger holds the callback port on both `127.0.0.1` and `::1` and no other program can answer in its place; Grok redirects to `127.0.0.1` directly.
+
+<img src="docs/diagrams/signin.png" alt="Sign-in sequence over a loopback callback" width="760">
+
+The Gemini card falls back to the API-key log only when the account has no Code Assist quota; every other error still shows.
+
+<img src="docs/diagrams/gemini-usage.png" alt="What the Gemini card shows" width="760">
+
+Each diagram's source is the HTML file next to its PNG in [docs/diagrams](docs/diagrams).
 
 ## Development
 
