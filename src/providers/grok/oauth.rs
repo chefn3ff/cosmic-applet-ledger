@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 
 use std::fmt::Write as _;
-use std::io::Read as _;
 
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -71,24 +70,24 @@ struct RawTokenResponse {
 }
 crate::redact::redacted_debug!(RawTokenResponse { expires_in, expires_at, token_type, scope } secret { access_token, refresh_token, id_token });
 
-pub fn new_pkce() -> PkceCodes {
-    let bytes = random_bytes();
+pub fn new_pkce() -> Result<PkceCodes, String> {
+    let bytes = crate::secure_random::bytes::<64>()?;
     let code_verifier = URL_SAFE_NO_PAD.encode(&bytes[..32]);
     let digest = Sha256::digest(code_verifier.as_bytes());
     let code_challenge = URL_SAFE_NO_PAD.encode(digest);
-    PkceCodes {
+    Ok(PkceCodes {
         code_verifier,
         code_challenge,
-    }
+    })
 }
 
-pub fn new_state() -> String {
-    let bytes = random_bytes();
+pub fn new_state() -> Result<String, String> {
+    let bytes = crate::secure_random::bytes::<64>()?;
     const CHARSET: &[u8] = b"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
-    bytes[..32]
+    Ok(bytes[..32]
         .iter()
         .map(|&b| CHARSET[(b as usize) % CHARSET.len()] as char)
-        .collect()
+        .collect())
 }
 
 pub fn authorization_url(redirect_uri: &str, pkce: &PkceCodes, state: &str) -> String {
@@ -287,24 +286,4 @@ pub fn percent_encode(value: &str) -> String {
         }
     }
     out
-}
-
-fn random_bytes() -> [u8; 64] {
-    let mut bytes = [0; 64];
-    if let Ok(mut file) = std::fs::File::open("/dev/urandom")
-        && file.read_exact(&mut bytes).is_ok()
-    {
-        return bytes;
-    }
-    let fallback = format!(
-        "{}:{}:{}",
-        Utc::now().timestamp_nanos_opt().unwrap_or_default(),
-        std::process::id(),
-        std::thread::current().name().unwrap_or("thread")
-    );
-    let digest = Sha256::digest(fallback.as_bytes());
-    bytes[..32].copy_from_slice(&digest);
-    let second_digest = Sha256::digest(&bytes[..32]);
-    bytes[32..].copy_from_slice(&second_digest);
-    bytes
 }

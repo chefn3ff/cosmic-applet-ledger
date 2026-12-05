@@ -21,6 +21,7 @@ mod providers;
 mod redact;
 mod refresh_owner;
 mod runtime;
+mod secure_random;
 mod shared_state;
 #[cfg(test)]
 mod test_support;

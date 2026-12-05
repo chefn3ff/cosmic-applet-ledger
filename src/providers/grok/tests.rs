@@ -200,7 +200,7 @@ fn decodes_grok_jwt_claims() {
 
 #[test]
 fn pkce_generates_valid_codes() {
-    let pkce = new_pkce();
+    let pkce = new_pkce().unwrap();
     assert!(!pkce.code_verifier.is_empty());
     assert!(!pkce.code_challenge.is_empty());
     let expected = base64::engine::general_purpose::URL_SAFE_NO_PAD
@@ -210,8 +210,8 @@ fn pkce_generates_valid_codes() {
 
 #[test]
 fn new_state_generates_32_alphanumeric_chars() {
-    let state1 = new_state();
-    let state2 = new_state();
+    let state1 = new_state().unwrap();
+    let state2 = new_state().unwrap();
     assert_eq!(state1.len(), 32);
     assert!(state1.chars().all(|c| c.is_ascii_alphanumeric()));
     assert_ne!(state1, state2);

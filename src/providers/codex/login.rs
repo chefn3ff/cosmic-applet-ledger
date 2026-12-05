@@ -18,7 +18,7 @@ use cosmic::iced::futures::SinkExt;
 #[cfg(test)]
 use std::path::PathBuf;
 use tokio::io::AsyncWriteExt;
-use tokio::net::{TcpListener, TcpStream};
+use tokio::net::TcpStream;
 
 #[derive(Debug, Clone)]
 pub struct CodexLoginState {
@@ -170,12 +170,11 @@ async fn run_oauth_flow(
 ) -> Result<CodexAuth, String> {
     let listener = bind_callback_listener().await?;
     let port = listener
-        .local_addr()
-        .map_err(|error| format!("failed to inspect Codex callback listener: {error}"))?
-        .port();
+        .port()
+        .map_err(|error| format!("failed to inspect Codex callback listener: {error}"))?;
     let redirect_uri = format!("http://localhost:{port}/auth/callback");
-    let pkce = new_pkce();
-    let state = new_state();
+    let pkce = new_pkce()?;
+    let state = new_state()?;
     let url = authorization_url(ISSUER, &redirect_uri, &pkce, &state);
     send_login_url(flow_id, url.clone(), output).await;
     crate::browser::open(&url, "Codex OAuth URL");
@@ -199,10 +198,12 @@ async fn run_oauth_flow(
     }
 }
 
-async fn bind_callback_listener() -> Result<TcpListener, String> {
-    match TcpListener::bind(("127.0.0.1", DEFAULT_CALLBACK_PORT)).await {
+async fn bind_callback_listener()
+-> Result<crate::providers::oauth_callback::LoopbackListener, String> {
+    use crate::providers::oauth_callback::bind_loopback;
+    match bind_loopback(DEFAULT_CALLBACK_PORT).await {
         Ok(listener) => Ok(listener),
-        Err(primary) => TcpListener::bind(("127.0.0.1", FALLBACK_CALLBACK_PORT))
+        Err(primary) => bind_loopback(FALLBACK_CALLBACK_PORT)
             .await
             .map_err(|fallback| {
                 format!(

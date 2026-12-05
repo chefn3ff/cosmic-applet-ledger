@@ -225,8 +225,8 @@ async fn run_oauth_flow(
         .map_err(|error| format!("failed to inspect Grok callback listener: {error}"))?
         .port();
     let redirect_uri = format!("http://127.0.0.1:{port}/callback");
-    let pkce = oauth::new_pkce();
-    let state = oauth::new_state();
+    let pkce = oauth::new_pkce()?;
+    let state = oauth::new_state()?;
     let url = oauth::authorization_url(&redirect_uri, &pkce, &state);
     send_login_url(flow_id, url.clone(), output).await;
     open_browser(&url);

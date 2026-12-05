@@ -9,6 +9,7 @@
 #
 # Needs: a COSMIC session (dark theme), cosmic-screenshot, ImageMagick 7.
 # Keep other windows from covering the centre of the screen while it runs.
+# With several monitors, each one is searched (cosmic-randr gives the layout).
 #
 # Usage: just screenshots   (or: scripts/screenshots.sh [out-dir])
 # Re-shoot only some pages: LEDGER_SHOT_ONLY="accounts ring-fish" just screenshots
@@ -22,6 +23,21 @@ bin="./target/debug/cosmic-applet-ledger"
 accent="${LEDGER_SHOT_ACCENT:-122,162,247}"
 # Popup card background in the COSMIC dark theme.
 card_bg="27,27,27"
+
+# A shell that isn't a child of the desktop (ssh, tmux, an agent) has no
+# WAYLAND_DISPLAY, so the demo window can't open. Use the session's socket.
+if [[ -z "${WAYLAND_DISPLAY:-}" ]]; then
+    for sock in "${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"/wayland-*; do
+        [[ -S "$sock" ]] || continue
+        export WAYLAND_DISPLAY="${sock##*/}"
+        echo "using Wayland display $WAYLAND_DISPLAY" >&2
+        break
+    done
+    if [[ -z "${WAYLAND_DISPLAY:-}" ]]; then
+        echo "no Wayland session found: run this inside a COSMIC session" >&2
+        exit 1
+    fi
+fi
 
 work="$(mktemp -d)"
 trap 'pkill -f "^${bin}" 2>/dev/null || true; rm -rf "$work"' EXIT
@@ -80,6 +96,32 @@ window_box() {
     echo "$((left + inset)) $((top + title)) $((right - left - 2 * inset)) $((bottom - top - title - inset))"
 }
 
+# Prints "x y w h" for each enabled monitor, so a multi-monitor shot can be
+# searched one screen at a time (the window opens centred on one of them).
+# Prints nothing without cosmic-randr; the whole shot is searched then.
+outputs() {
+    cosmic-randr list --kdl 2>/dev/null | awk '
+        /^output / { on = ($0 ~ /enabled=#true/); x = y = w = h = "" }
+        on && $1 == "position" { x = $2; y = $3 }
+        on && $1 == "mode" && /current=#true/ { w = $2; h = $3 }
+        on && /^}/ && w != "" { print x, y, w, h }'
+}
+
+# Finds the popup window in a full shot: on each monitor in turn, then on the
+# whole image. Prints "x y w h" in full-shot coordinates.
+find_window() {
+    local shot="$1" ox oy ow oh box x y w h
+    while read -r ox oy ow oh; do
+        magick "$shot" -crop "${ow}x${oh}+${ox}+${oy}" +repage "$work/screen.png"
+        if box=$(window_box "$work/screen.png"); then
+            read -r x y w h <<<"$box"
+            echo "$((x + ox)) $((y + oy)) $w $h"
+            return 0
+        fi
+    done < <(outputs)
+    window_box "$shot"
+}
+
 # Height of the popup card inside a cropped window. The window is see-through
 # below the card, so take the lowest row where the card's left margin still
 # shows the card background, less a few rows to drop its rounded bottom edge.
@@ -103,14 +145,25 @@ shoot() {
         (XDG_CONFIG_HOME="$work/config" XDG_STATE_HOME="$work/state" XDG_CACHE_HOME="$work/cache" \
             LEDGER_DEMO=1 LEDGER_DEBUG_POPUP_WINDOW="$page" setsid "$bin" >"$work/$name.log" 2>&1 &)
         sleep 5
+        # A demo that already exited is a startup failure, not a covered window.
+        if ! pgrep -f "^${bin}" >/dev/null; then
+            echo "  $name: the demo exited at startup:" >&2
+            tail -n 5 "$work/$name.log" >&2
+            return 1
+        fi
         rm -f "$work"/Screenshot_*.png
         cosmic-screenshot --interactive=false --notify=false --save-dir "$work" >/dev/null
         shot=$(ls "$work"/Screenshot_*.png)
         # No accent border means the window opened without focus: try again.
-        if box=$(window_box "$shot"); then
+        if box=$(find_window "$shot"); then
             break
         fi
         echo "  $name: window not found (attempt $attempt)" >&2
+        # LEDGER_SHOT_DEBUG=1 keeps the full-screen shot to see why.
+        if [[ -n "${LEDGER_SHOT_DEBUG:-}" ]]; then
+            cp "$shot" "$out_dir/$name.failed-$attempt.png"
+            echo "  kept $out_dir/$name.failed-$attempt.png" >&2
+        fi
         rm -f "$shot"
         box=""
     done

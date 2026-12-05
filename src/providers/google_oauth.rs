@@ -7,7 +7,6 @@ use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::borrow::Cow;
 use std::fmt::Write as _;
-use std::io::Read as _;
 
 pub const AUTHORIZE_ENDPOINT: &str = "https://accounts.google.com/o/oauth2/v2/auth";
 pub const TOKEN_ENDPOINT: &str = "https://oauth2.googleapis.com/token";
@@ -254,38 +253,18 @@ fn split_scope(scope: Option<&str>) -> Vec<String> {
         .unwrap_or_default()
 }
 
-pub fn new_pkce() -> PkceCodes {
-    let bytes = random_bytes();
+pub fn new_pkce() -> Result<PkceCodes, String> {
+    let bytes = crate::secure_random::bytes::<64>()?;
     let code_verifier = URL_SAFE_NO_PAD.encode(bytes);
     let code_challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(code_verifier.as_bytes()));
-    PkceCodes {
+    Ok(PkceCodes {
         code_verifier,
         code_challenge,
-    }
+    })
 }
 
-pub fn new_state() -> String {
-    URL_SAFE_NO_PAD.encode(random_bytes())
-}
-
-fn random_bytes() -> [u8; 64] {
-    let mut bytes = [0; 64];
-    if let Ok(mut file) = std::fs::File::open("/dev/urandom")
-        && file.read_exact(&mut bytes).is_ok()
-    {
-        return bytes;
-    }
-    let fallback = format!(
-        "{}:{}:{}",
-        Utc::now().timestamp_nanos_opt().unwrap_or_default(),
-        std::process::id(),
-        std::thread::current().name().unwrap_or("thread")
-    );
-    let digest = Sha256::digest(fallback.as_bytes());
-    bytes[..32].copy_from_slice(&digest);
-    let second = Sha256::digest(&bytes[..32]);
-    bytes[32..].copy_from_slice(&second);
-    bytes
+pub fn new_state() -> Result<String, String> {
+    Ok(URL_SAFE_NO_PAD.encode(crate::secure_random::bytes::<64>()?))
 }
 
 pub fn percent_encode(value: &str) -> String {
@@ -313,7 +292,7 @@ mod tests {
 
     #[test]
     fn pkce_challenge_is_sha256_of_verifier() {
-        let pkce = new_pkce();
+        let pkce = new_pkce().unwrap();
         let expected = URL_SAFE_NO_PAD.encode(Sha256::digest(pkce.code_verifier.as_bytes()));
         assert_eq!(pkce.code_challenge, expected);
         assert!(pkce.code_verifier.len() >= 43);
@@ -321,7 +300,7 @@ mod tests {
 
     #[test]
     fn state_is_random() {
-        assert_ne!(new_state(), new_state());
+        assert_ne!(new_state().unwrap(), new_state().unwrap());
     }
 
     #[test]

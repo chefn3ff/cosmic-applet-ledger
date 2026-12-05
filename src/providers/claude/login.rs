@@ -12,7 +12,6 @@ use reqwest::Client;
 use serde_json::json;
 use sha2::{Digest, Sha256};
 use std::fmt::Write as _;
-use std::io::Read as _;
 
 const AUTHORIZE_ENDPOINT: &str = "https://claude.ai/oauth/authorize";
 const TOKEN_ENDPOINT: &str = "https://claude.ai/v1/oauth/token";
@@ -62,9 +61,38 @@ pub fn prepare_targeted(target_account_id: String) -> ClaudeLoginState {
 }
 
 fn prepare_with_target(target_account_id: Option<String>) -> ClaudeLoginState {
+    prepare_with(target_account_id, crate::secure_random::bytes::<32>)
+}
+
+/// Builds the sign-in state with `random` as the source of the PKCE verifier
+/// and OAuth `state`. If it fails, the flow starts as failed with the error
+/// and no browser is opened.
+fn prepare_with(
+    target_account_id: Option<String>,
+    random: impl Fn() -> Result<[u8; 32], String>,
+) -> ClaudeLoginState {
     let flow_id = new_flow_id();
-    let code_verifier = new_code_verifier();
-    let state_token = URL_SAFE_NO_PAD.encode(random_bytes());
+    let secrets = random().and_then(|verifier| Ok((verifier, random()?)));
+    let (code_verifier, state_token) = match secrets {
+        Ok((verifier, state)) => (
+            URL_SAFE_NO_PAD.encode(verifier),
+            URL_SAFE_NO_PAD.encode(state),
+        ),
+        Err(error) => {
+            tracing::warn!(error = %error, "Claude sign-in could not start");
+            return ClaudeLoginState {
+                flow_id,
+                status: ClaudeLoginStatus::Failed,
+                login_url: None,
+                code_input: String::new(),
+                error: Some(error),
+                redirect_uri: REDIRECT_URI.to_string(),
+                code_verifier: String::new(),
+                state_token: String::new(),
+                target_account_id,
+            };
+        }
+    };
     let authorization_url = authorization_url(REDIRECT_URI, &code_verifier, &state_token);
     crate::browser::open(&authorization_url, "Claude OAuth URL");
 
@@ -310,28 +338,6 @@ fn new_flow_id() -> String {
     format!("claude-{}", Utc::now().timestamp_millis())
 }
 
-fn new_code_verifier() -> String {
-    URL_SAFE_NO_PAD.encode(random_bytes())
-}
-
-fn random_bytes() -> [u8; 32] {
-    let mut bytes = [0; 32];
-    if let Ok(mut file) = std::fs::File::open("/dev/urandom")
-        && file.read_exact(&mut bytes).is_ok()
-    {
-        return bytes;
-    }
-    let fallback = format!(
-        "{}:{}:{}",
-        Utc::now().timestamp_nanos_opt().unwrap_or_default(),
-        std::process::id(),
-        std::thread::current().name().unwrap_or("thread")
-    );
-    let digest = Sha256::digest(fallback.as_bytes());
-    bytes.copy_from_slice(&digest);
-    bytes
-}
-
 fn percent_encode(value: &str) -> String {
     let mut out = String::new();
     for byte in value.bytes() {
@@ -411,6 +417,15 @@ mod tests {
         ));
         assert!(url.contains("code_challenge_method=S256"));
         assert!(!url.contains("verifier"));
+    }
+
+    #[test]
+    fn sign_in_fails_without_os_randomness_and_opens_nothing() {
+        let login = prepare_with(None, || Err("no randomness".to_string()));
+        assert_eq!(login.status, ClaudeLoginStatus::Failed);
+        assert_eq!(login.error.as_deref(), Some("no randomness"));
+        assert!(login.login_url.is_none());
+        assert!(login.code_verifier.is_empty() && login.state_token.is_empty());
     }
 
     #[test]

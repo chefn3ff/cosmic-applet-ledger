@@ -20,7 +20,7 @@ use cosmic::iced::Task;
 use cosmic::iced::futures::SinkExt;
 use std::collections::HashMap;
 use tokio::io::AsyncWriteExt;
-use tokio::net::{TcpListener, TcpStream};
+use tokio::net::TcpStream;
 
 const SUCCESS_PAGE_BODY: &str = "<!doctype html><html><head><meta charset=\"utf-8\"><title>Antigravity sign-in</title></head>\
      <body style=\"font-family: sans-serif; padding: 32px;\">\
@@ -202,16 +202,15 @@ async fn run_oauth_flow(
     output: &mut cosmic::iced::futures::channel::mpsc::Sender<AntigravityLoginEvent>,
     token_endpoint: &str,
 ) -> Result<GoogleOAuthTokens, String> {
-    let listener = TcpListener::bind(("127.0.0.1", 0))
+    let listener = crate::providers::oauth_callback::bind_loopback(0)
         .await
         .map_err(|error| format!("failed to bind Antigravity OAuth callback: {error}"))?;
     let port = listener
-        .local_addr()
-        .map_err(|error| format!("failed to inspect Antigravity callback listener: {error}"))?
-        .port();
+        .port()
+        .map_err(|error| format!("failed to inspect Antigravity callback listener: {error}"))?;
     let redirect_uri = format!("http://localhost:{port}/oauth/callback");
-    let pkce = new_pkce();
-    let state = new_state();
+    let pkce = new_pkce()?;
+    let state = new_state()?;
     let url =
         authorization_url_with_hint(&oauth_config(), &redirect_uri, &pkce, &state, login_hint);
     send_login_url(flow_id, url.clone(), output).await;

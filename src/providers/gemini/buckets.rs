@@ -154,36 +154,30 @@ pub fn classify_buckets(
             continue;
         }
 
-        let representative = buckets
+        // An empty bucket whose reset time has passed (Google sends a 1970
+        // placeholder for models the account can't use) is inactive: it must
+        // never stand for the family. A family with only those is skipped.
+        let Some(representative) = buckets
             .iter()
+            .filter(|b| !(b.remaining_fraction <= f64::EPSILON && b.reset_time <= now))
             .min_by(|a, b| {
                 a.remaining_fraction
                     .partial_cmp(&b.remaining_fraction)
                     .unwrap_or(std::cmp::Ordering::Equal)
             })
-            .expect("group has at least one bucket");
+        else {
+            continue;
+        };
 
         let min_remaining = representative.remaining_fraction;
 
-        let future_reset = if representative.reset_time > now {
+        let reset_at = if representative.reset_time > now {
             Some(representative.reset_time)
         } else {
             buckets
                 .iter()
                 .find_map(|b| (b.reset_time > now).then_some(b.reset_time))
         };
-
-        let reset_at = future_reset.or_else(|| {
-            if representative.reset_time > now {
-                Some(representative.reset_time)
-            } else {
-                None
-            }
-        });
-
-        if min_remaining <= f64::EPSILON && reset_at.is_none() {
-            continue;
-        }
 
         let used_percent = ((1.0 - min_remaining) * 100.0).clamp(0.0, 100.0) as f32;
         let token_type = representative
@@ -305,6 +299,27 @@ mod tests {
         let out = classify_buckets(&response, "free-tier", now());
         let families: Vec<_> = out.iter().map(|w| w.family).collect();
         assert_eq!(families, vec![Family::Flash]);
+    }
+
+    #[test]
+    fn an_empty_epoch_bucket_never_sets_an_active_family_usage() {
+        let epoch = Utc.with_ymd_and_hms(1970, 1, 1, 0, 0, 0).unwrap();
+        let future = now() + chrono::Duration::hours(10);
+        let response = RetrieveUserQuotaResponse {
+            buckets: vec![
+                bucket("gemini-2.5-pro", 0.0, epoch),
+                bucket("gemini-3-pro-preview", 0.85, future),
+            ],
+        };
+        let out = classify_buckets(&response, "standard-tier", now());
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].family, Family::Pro);
+        assert!(
+            (out[0].used_percent - 15.0).abs() < 0.01,
+            "Pro shows {}% used, expected 15%",
+            out[0].used_percent
+        );
+        assert_eq!(out[0].reset_at, Some(future));
     }
 
     #[test]

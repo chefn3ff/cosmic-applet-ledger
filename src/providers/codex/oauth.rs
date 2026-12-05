@@ -7,7 +7,6 @@ use chrono::{DateTime, Utc};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::fmt::Write as _;
-use std::io::Read as _;
 
 pub(super) const CLIENT_ID: &str = "app_EMoamEEZ73f0CkXaXp7hrann";
 pub(super) const ISSUER: &str = "https://auth.openai.com";
@@ -133,38 +132,18 @@ pub(super) async fn exchange_code(
     parse_token_response(&body)
 }
 
-pub(super) fn new_pkce() -> PkceCodes {
-    let bytes = random_bytes();
+pub(super) fn new_pkce() -> Result<PkceCodes, String> {
+    let bytes = crate::secure_random::bytes::<64>()?;
     let code_verifier = URL_SAFE_NO_PAD.encode(bytes);
     let code_challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(code_verifier.as_bytes()));
-    PkceCodes {
+    Ok(PkceCodes {
         code_verifier,
         code_challenge,
-    }
+    })
 }
 
-pub(super) fn new_state() -> String {
-    URL_SAFE_NO_PAD.encode(random_bytes())
-}
-
-fn random_bytes() -> [u8; 64] {
-    let mut bytes = [0; 64];
-    if let Ok(mut file) = std::fs::File::open("/dev/urandom")
-        && file.read_exact(&mut bytes).is_ok()
-    {
-        return bytes;
-    }
-    let fallback = format!(
-        "{}:{}:{}",
-        Utc::now().timestamp_nanos_opt().unwrap_or_default(),
-        std::process::id(),
-        std::thread::current().name().unwrap_or("thread")
-    );
-    let digest = Sha256::digest(fallback.as_bytes());
-    bytes[..32].copy_from_slice(&digest);
-    let second_digest = Sha256::digest(&bytes[..32]);
-    bytes[32..].copy_from_slice(&second_digest);
-    bytes
+pub(super) fn new_state() -> Result<String, String> {
+    Ok(URL_SAFE_NO_PAD.encode(crate::secure_random::bytes::<64>()?))
 }
 
 pub(super) fn percent_encode(value: &str) -> String {
