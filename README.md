@@ -204,8 +204,6 @@ The Gemini card falls back to the API-key log only when the account has no Code 
 
 <img src="docs/diagrams/gemini-usage.png" alt="What the Gemini card shows" width="760">
 
-Each diagram's source is the HTML file next to its PNG in [docs/diagrams](docs/diagrams).
-
 ## Development
 
 ```bash
