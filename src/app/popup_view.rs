@@ -169,11 +169,11 @@ fn popup_body_container<'a>(
     }
 }
 
+/// Settings and About scroll too: with many providers and OPTIONAL rows the
+/// settings page outgrows the popup, and a fixed body cut off the About block
+/// under the logo (C52.4).
 fn popup_body_is_scrollable(route: &PopupRoute) -> bool {
-    !matches!(
-        route,
-        PopupRoute::Settings | PopupRoute::About | PopupRoute::SwitchProvider
-    )
+    !matches!(route, PopupRoute::SwitchProvider)
 }
 
 pub(super) fn popup_empty_state_active(state: &AppState) -> bool {
@@ -1106,6 +1106,14 @@ fn selected_state(
 mod tests {
     use super::*;
     use crate::model::ProviderAccountRuntimeState;
+
+    /// C52.4: a settings page taller than the popup scrolls instead of
+    /// cutting off the About block.
+    #[test]
+    fn settings_and_about_pages_scroll() {
+        assert!(popup_body_is_scrollable(&PopupRoute::Settings));
+        assert!(popup_body_is_scrollable(&PopupRoute::About));
+    }
 
     #[test]
     fn partial_provider_viewport_is_centered_with_equal_side_space() {
