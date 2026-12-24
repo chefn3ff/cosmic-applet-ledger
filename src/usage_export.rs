@@ -61,27 +61,70 @@ fn configured_path(config: &Config) -> ExportPath {
     resolve_path(&config.usage_export_path, dirs::home_dir().as_deref())
 }
 
+/// Shown on the settings row whenever the export is on but can't write.
+/// The guidance itself lives in the `usage_export_path` file (C50.6) and the
+/// README, so the popup stays to one short line.
+pub const NOT_WRITING: &str = "Not writing: check usage_export_path";
+
 /// The one-line description under the settings toggle.
 #[must_use]
 pub fn status_text(config: &Config) -> String {
+    if !config.usage_export_enabled {
+        return "Hourly usage log for other apps".to_string();
+    }
     match configured_path(config) {
-        ExportPath::Unset => "No path set".to_string(),
-        ExportPath::Relative => "Path must start with / or ~/".to_string(),
-        ExportPath::Absolute(path) => {
-            if config.usage_export_enabled
-                && let Some(error) = last_error()
-            {
-                return format!("Can't write: {error}");
-            }
-            if path.parent().is_some_and(|parent| !parent.is_dir()) {
-                return "Folder for the usage log doesn't exist".to_string();
-            }
+        ExportPath::Absolute(path)
+            if last_error().is_none()
+                && !path.is_dir()
+                && path.parent().is_some_and(Path::is_dir) =>
+        {
             let name = path
                 .file_name()
                 .map_or_else(String::new, |name| name.to_string_lossy().into_owned());
             format!("Hourly usage log to {name}")
         }
+        _ => NOT_WRITING.to_string(),
     }
+}
+
+/// What the `usage_export_path` key file gets when the export is turned on
+/// with no path set (C50.6). RON allows `//` comments, so the file still
+/// reads as the empty value until a path goes between the quotes.
+pub const PATH_TEMPLATE: &str = "\
+// Ledger Usage Export: the file Ledger appends hourly usage lines to.
+// Put the full path to a FILE (not a folder) between the quotes below.
+// Start it with / or ~/ and make sure the folder it goes in already exists.
+// Example: \"~/Notes/ai-usage.jsonl\"
+// More: https://github.com/chefn3ff/cosmic-applet-ledger#usage-history-and-obsidian
+\"\"
+";
+
+/// Writes `PATH_TEMPLATE` to `key_file` when it is missing or holds only an
+/// empty value. A file holding a path or any other text, or a symlink, is
+/// left alone. Returns whether the template was written.
+///
+/// # Errors
+///
+/// Returns the I/O error when the template can't be written.
+pub fn ensure_path_template(key_file: &Path) -> std::io::Result<bool> {
+    match std::fs::symlink_metadata(key_file) {
+        Ok(metadata) if !metadata.is_file() => return Ok(false),
+        Ok(_) => {
+            let text = std::fs::read_to_string(key_file)?;
+            if !matches!(text.trim(), "" | "\"\"") {
+                return Ok(false);
+            }
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error),
+    }
+    let Some(dir) = key_file.parent() else {
+        return Ok(false);
+    };
+    let mut temp = tempfile::NamedTempFile::new_in(dir)?;
+    temp.write_all(PATH_TEMPLATE.as_bytes())?;
+    temp.persist(key_file).map_err(|error| error.error)?;
+    Ok(true)
 }
 
 #[must_use]
@@ -209,6 +252,11 @@ pub fn record(
         ExportPath::Unset => return Ok(Outcome::NoPath),
         ExportPath::Relative => {
             let error = "path must start with / or ~/".to_string();
+            set_last_error(Some(error.clone()));
+            return Err(error);
+        }
+        ExportPath::Absolute(path) if path.is_dir() => {
+            let error = "path is a folder, not a file".to_string();
             set_last_error(Some(error.clone()));
             return Err(error);
         }
@@ -396,7 +444,7 @@ mod tests {
         };
         let outcome = record(&config, ProviderId::Claude, "a", &snapshot(), at(10, 0));
         assert_eq!(outcome, Ok(Outcome::NoPath));
-        assert_eq!(status_text(&config), "No path set");
+        assert_eq!(status_text(&config), NOT_WRITING);
     }
 
     /// C50.4
@@ -418,7 +466,8 @@ mod tests {
             usage_export_path: "vault/ai.jsonl".to_string(),
             ..Config::default()
         };
-        assert_eq!(status_text(&config), "Path must start with / or ~/");
+        assert_eq!(status_text(&config), NOT_WRITING);
+        assert!(NOT_WRITING.contains("usage_export_path"));
     }
 
     /// C51.1: one line per account per clock hour, even after a restart
@@ -575,10 +624,83 @@ mod tests {
             ..Config::default()
         };
         assert!(record(&config, ProviderId::Claude, "a", &snapshot(), at(10, 0)).is_err());
-        assert!(status_text(&config).starts_with("Can't write:"));
+        assert_eq!(status_text(&config), NOT_WRITING);
         // A good write clears the error again.
         let good = export_config(dir.path(), true);
         record(&good, ProviderId::Claude, "a", &snapshot(), at(10, 0)).unwrap();
         assert!(last_error().is_none());
+    }
+
+    /// C50.3, C50.4: a folder is refused, writes nothing, and the row points
+    /// at the key file.
+    #[test]
+    fn usage_export_refuses_a_folder_path() {
+        let _guard = TEST_LOCK.lock().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let config = Config {
+            usage_export_enabled: true,
+            usage_export_path: dir.path().display().to_string(),
+            ..Config::default()
+        };
+        assert!(record(&config, ProviderId::Claude, "a", &snapshot(), at(10, 0)).is_err());
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+        assert_eq!(status_text(&config), NOT_WRITING);
+        let good = export_config(dir.path(), true);
+        record(&good, ProviderId::Claude, "a", &snapshot(), at(10, 0)).unwrap();
+        assert_eq!(status_text(&good), "Hourly usage log to usage.jsonl");
+    }
+
+    /// C50.6: the template goes into a missing or empty key file, and a file
+    /// holding a path or other text is never rewritten.
+    #[test]
+    fn usage_export_path_template_only_fills_an_empty_key_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let missing = dir.path().join("missing");
+        assert!(ensure_path_template(&missing).unwrap());
+        assert_eq!(std::fs::read_to_string(&missing).unwrap(), PATH_TEMPLATE);
+
+        let empty = dir.path().join("empty");
+        std::fs::write(&empty, "\"\"").unwrap();
+        assert!(ensure_path_template(&empty).unwrap());
+        assert_eq!(std::fs::read_to_string(&empty).unwrap(), PATH_TEMPLATE);
+
+        // Once written, it is not written again (it now holds comments).
+        assert!(!ensure_path_template(&empty).unwrap());
+
+        let set = dir.path().join("set");
+        std::fs::write(&set, "\"~/notes/ai.jsonl\"").unwrap();
+        assert!(!ensure_path_template(&set).unwrap());
+        assert_eq!(
+            std::fs::read_to_string(&set).unwrap(),
+            "\"~/notes/ai.jsonl\""
+        );
+
+        let target = dir.path().join("target");
+        std::fs::write(&target, "").unwrap();
+        let link = dir.path().join("link");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        assert!(!ensure_path_template(&link).unwrap());
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "");
+    }
+
+    /// C50.6, C50.7: through COSMIC's own config reader, the template reads
+    /// as the empty value, and the same file with a path filled in reads as
+    /// that path, comments and all.
+    #[test]
+    fn usage_export_path_template_reads_through_cosmic_config() {
+        use cosmic::cosmic_config::CosmicConfigEntry;
+        let ctx =
+            crate::config::cosmic_config_context(crate::config::APP_ID, Config::VERSION).unwrap();
+        Config::default().write_entry(&ctx).unwrap();
+        let key_file = crate::config::config_key_path("usage_export_path").unwrap();
+        std::fs::remove_file(&key_file).ok();
+        assert!(ensure_path_template(&key_file).unwrap());
+        let config = Config::get_entry(&ctx).expect("template reads");
+        assert!(config.usage_export_path.is_empty());
+
+        let filled = PATH_TEMPLATE.replace("\n\"\"\n", "\n\"~/notes/ai.jsonl\"\n");
+        std::fs::write(&key_file, filled).unwrap();
+        let config = Config::get_entry(&ctx).expect("filled template reads");
+        assert_eq!(config.usage_export_path, "~/notes/ai.jsonl");
     }
 }

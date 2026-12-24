@@ -199,7 +199,7 @@ echo '"~/Obsidian/MyVault/_data/ai-usage.jsonl"' > \
   ~/.config/cosmic/io.github.chefn3ff.cosmic-applet-ledger/v600/usage_export_path
 ```
 
-The value keeps its double quotes. Use an absolute path or one starting with `~/`; the folder must already exist. Every running Ledger picks up the change, and the setting's row shows the file name, or what is wrong (`No path set`, a relative path, a missing folder, a write error).
+The value keeps its double quotes. Use the full path to a file, not a folder, starting with `/` or `~/`; the folder must already exist. Every running Ledger picks up the change. Turning Usage Export on with no path set writes a short commented template into that file saying what goes there; Ledger never rewrites it once it holds a path or your own text. The setting's row shows the file name while the export works, and `Not writing: check usage_export_path` when it doesn't.
 
 While it is on, the panel that refreshes appends at most one line per account per clock hour, after a successful refresh:
 

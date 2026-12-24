@@ -421,6 +421,13 @@ impl AppModel {
         self.write_config(|new_config| {
             new_config.usage_export_enabled = enabled;
         });
+        // C50.6: leave guidance in the key file the path goes in.
+        if enabled
+            && let Some(key_file) = crate::config::config_key_path("usage_export_path")
+            && let Err(error) = crate::usage_export::ensure_path_template(&key_file)
+        {
+            tracing::warn!(error = %error, "usage export path template not written");
+        }
         tracing::info!(
             process_id = %self.process_info.id,
             previous,

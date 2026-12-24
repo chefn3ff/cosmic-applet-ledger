@@ -863,6 +863,22 @@ pub fn write_changed_config_entries(
     tx.commit()
 }
 
+/// The file a single config key is stored in, for writing a commented
+/// template (F9, C50.6). Matches where `cosmic_config_context` reads.
+#[must_use]
+pub fn config_key_path(key: &str) -> Option<PathBuf> {
+    #[cfg(test)]
+    let root = Some(test_config_root());
+    #[cfg(not(test))]
+    let root = dirs::config_dir();
+    root.map(|root| {
+        root.join("cosmic")
+            .join(APP_ID)
+            .join(format!("v{}", Config::VERSION))
+            .join(key)
+    })
+}
+
 #[cfg(test)]
 fn test_config_root() -> PathBuf {
     thread_local! {
@@ -1104,7 +1120,11 @@ mod tests {
             .join(APP_ID)
             .join(format!("v{}", Config::VERSION))
             .join("usage_export_path");
-        std::fs::write(&key_file, "\"~/notes/ai-usage.jsonl\"").unwrap();
+        std::fs::write(
+            &key_file,
+            "// probe comment\n// second line\n\"~/notes/ai-usage.jsonl\"\n",
+        )
+        .unwrap();
         let reloaded = Config::get_entry(&other).expect("reload hand edit");
         assert_eq!(reloaded.usage_export_path, "~/notes/ai-usage.jsonl");
     }
