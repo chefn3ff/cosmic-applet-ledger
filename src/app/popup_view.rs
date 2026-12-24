@@ -80,6 +80,8 @@ pub struct DetailSelection {
     pub account_page: usize,
     #[allow(dead_code)]
     pub provider_viewport_offset: usize,
+    /// Whether Settings shows the PREFERENCES group (C52.5).
+    pub preferences_expanded: bool,
 }
 
 pub fn popup_content<'a>(
@@ -145,7 +147,9 @@ fn popup_body_view<'a>(
             selection.account_page,
         ),
         PopupRoute::SwitchProvider => switch_provider_view(state, selection.provider),
-        PopupRoute::Settings => settings_view(state, config, update_status),
+        PopupRoute::Settings => {
+            settings_view(state, config, update_status, selection.preferences_expanded)
+        }
         PopupRoute::ManageProviders => manage_providers_view(state),
         PopupRoute::ManageAccounts(id) => {
             provider_settings_view(state, config, detection, logins, *id)

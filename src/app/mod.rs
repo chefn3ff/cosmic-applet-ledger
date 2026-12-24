@@ -115,6 +115,9 @@ pub struct AppModel {
     provider_viewport_offset: usize,
     popup_route: PopupRoute,
     update_status: UpdateStatus,
+    /// Whether Settings shows the PREFERENCES group (C52.5). Collapsed at
+    /// start; holds while the panel runs.
+    preferences_expanded: bool,
     launch_mode: LaunchMode,
     shared_control: SharedControlState,
     process_info: ProcessInfo,
@@ -225,6 +228,7 @@ pub enum Message {
     SetElevenLabsRingEnabled(bool),
     SetFishRingEnabled(bool),
     SetUsageExportEnabled(bool),
+    TogglePreferences,
     SetProviderIconColor(bool),
     /// Header credit ring clicked: show the other service's ring.
     SwitchHeaderRing,
@@ -324,6 +328,7 @@ impl cosmic::Application for AppModel {
                 Some(applet::DebugPopupPage::Detail) | None => PopupRoute::ProviderDetail,
             },
             update_status: UpdateStatus::Unchecked,
+            preferences_expanded: false,
             launch_mode,
             shared_control,
             process_info,
@@ -453,6 +458,7 @@ impl cosmic::Application for AppModel {
                 provider: self.selected_provider,
                 account_page: self.detail_account_page,
                 provider_viewport_offset: self.provider_viewport_offset,
+                preferences_expanded: self.preferences_expanded,
             },
             &self.popup_route,
             &self.update_status,
@@ -597,6 +603,9 @@ impl AppModel {
             }
             Message::SetUsageExportEnabled(enabled) => {
                 return Some(self.set_usage_export_enabled(enabled));
+            }
+            Message::TogglePreferences => {
+                self.preferences_expanded = !self.preferences_expanded;
             }
             Message::SetProviderIconColor(enabled) => {
                 return Some(self.set_provider_icon_color(enabled));

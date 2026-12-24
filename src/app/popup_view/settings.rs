@@ -13,6 +13,7 @@ pub(super) fn settings_view(
     state: &AppState,
     config: &Config,
     update_status: &UpdateStatus,
+    preferences_expanded: bool,
 ) -> Element<'static, Message> {
     let providers_label =
         container(widget::text("PROVIDERS").size(11)).style(|_| widget::container::Style {
@@ -176,11 +177,7 @@ pub(super) fn settings_view(
             })
     };
 
-    let preferences_label =
-        container(widget::text("PREFERENCES").size(11)).style(|_| widget::container::Style {
-            text_color: Some(Color::from_rgba(1.0, 1.0, 1.0, 0.45)),
-            ..Default::default()
-        });
+    let preferences_label = preferences_toggle(preferences_expanded);
 
     let bars_enabled = config.panel_icon_style != PanelIconStyle::IconOnly;
     let off_btn = widget::button::custom(container(widget::text("OFF").size(12)).padding([3, 10]))
@@ -386,19 +383,60 @@ pub(super) fn settings_view(
 
     let about_content = about::about_view(update_status);
 
-    cosmic::iced::widget::column![
+    let mut column = cosmic::iced::widget::column![
         providers_label,
         provider_rows,
         divider(),
         preferences_label,
-        preferences_container,
-        divider(),
-        about_label,
-        about_content,
+    ];
+    if preferences_expanded {
+        column = column.push(preferences_container);
+    }
+    column
+        .push(divider())
+        .push(about_label)
+        .push(about_content)
+        .spacing(14)
+        .width(Length::Fill)
+        .into()
+}
+
+/// The PREFERENCES heading as a toggle (C52.5): a chevron shows whether the
+/// group is open, and a click opens or closes it.
+fn preferences_toggle(expanded: bool) -> Element<'static, Message> {
+    let muted = Color::from_rgba(1.0, 1.0, 1.0, 0.45);
+    let chevron = if expanded {
+        "go-down-symbolic"
+    } else {
+        "go-next-symbolic"
+    };
+    let label = cosmic::iced::widget::row![
+        widget::text("PREFERENCES").size(11),
+        cosmic::iced::widget::Space::new().width(Length::Fill),
+        widget::icon::from_name(chevron).icon().size(12),
     ]
-    .spacing(14)
-    .width(Length::Fill)
-    .into()
+    .align_y(Alignment::Center)
+    .width(Length::Fill);
+    let style = move |hovered: bool| widget::button::Style {
+        background: None,
+        border_radius: 0.0.into(),
+        border_width: 0.0,
+        border_color: Color::TRANSPARENT,
+        text_color: Some(if hovered { Color::WHITE } else { muted }),
+        icon_color: Some(if hovered { Color::WHITE } else { muted }),
+        ..Default::default()
+    };
+    widget::button::custom(label)
+        .padding(0)
+        .width(Length::Fill)
+        .class(cosmic::theme::Button::Custom {
+            active: Box::new(move |_focused, _theme| style(false)),
+            disabled: Box::new(move |_theme| style(false)),
+            hovered: Box::new(move |_focused, _theme| style(true)),
+            pressed: Box::new(move |_focused, _theme| style(true)),
+        })
+        .on_press(Message::TogglePreferences)
+        .into()
 }
 
 /// Rows in the OPTIONAL group, in display order. Each ring row shows only

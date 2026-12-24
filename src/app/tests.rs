@@ -1194,6 +1194,7 @@ pub(super) fn test_app(refresh_owner: Option<RefreshOwner>) -> AppModel {
         provider_viewport_offset: 0,
         popup_route: PopupRoute::ProviderDetail,
         update_status: UpdateStatus::Unchecked,
+        preferences_expanded: false,
         launch_mode: LaunchMode::Standalone,
         shared_control: SharedControlState::default(),
         process_info: ProcessInfo {
@@ -1638,4 +1639,15 @@ fn a_tick_never_switches_the_header_ring() {
     let _ = app.handle_message(Message::RefreshNow);
 
     assert_eq!(app.config.header_ring_provider, ProviderId::Fish);
+}
+
+/// C52.5: PREFERENCES starts collapsed and the heading toggles it.
+#[test]
+fn preferences_start_collapsed_and_toggle() {
+    let mut app = test_app(None);
+    assert!(!app.preferences_expanded);
+    let _task = app.handle_message(Message::TogglePreferences);
+    assert!(app.preferences_expanded);
+    let _task = app.handle_message(Message::TogglePreferences);
+    assert!(!app.preferences_expanded);
 }
