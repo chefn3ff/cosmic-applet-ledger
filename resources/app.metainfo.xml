@@ -60,6 +60,11 @@
     <keyword>Applet</keyword>
   </keywords>
   <releases>
+    <release type="stable" version="0.8.0" date="2026-12-24">
+      <description>
+        <p>Usage Export: an opt-in hourly usage log (off by default) that a notes app such as Obsidian can chart. The file path is set in the config folder; lines carry usage numbers only, never an email, name, token or key.</p>
+      </description>
+    </release>
     <release type="stable" version="0.7.2" date="2026-12-05">
       <description>
         <p>Fixes from a code review: deleted accounts stay deleted when a refresh finishes late, tokens are never lost to a failed save or a closed browser tab, sign-ins select the right account after a merge, and bad token responses can no longer crash Ledger.</p>

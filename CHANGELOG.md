@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-24
+
 ### Added
 - Usage Export (Settings, OPTIONAL, off by default): appends one JSON line
   per account per hour to a file you name in the config folder
@@ -14,6 +16,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   usage numbers only, never an email, name, token or key.
 - `docs/obsidian.md`: a Dataview and Charts block that charts the log on an
   Obsidian dashboard, and `scripts/demo-usage-log.ts` for demo data.
+  Charts use your local day and hour.
+- The export's account id is salted per install, so it can't be matched
+  to a guessed email.
 
 ## [0.7.2] - 2026-12-05
 
