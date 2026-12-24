@@ -21,7 +21,9 @@ for (let t = start; t <= now; t += HOUR) {
   for (const [index, a] of accounts.entries()) {
     const session = working ? Math.min(100, ((hour - 14) % 5) * 18 + index * 7 + 6) : 0;
     const weekly = Math.min(100, ((t - start) / (7 * 24 * HOUR)) * 70 + index * 5);
-    const tokens = Math.round(Math.max(0, hoursIntoDay - 13) * a.perHour * (1 + index * 0.3));
+    // Busier and quieter days, so the daily bars differ.
+    const dayFactor = 0.5 + ((Math.floor(dayStart / (24 * HOUR)) * 7 + index * 3) % 10) / 10;
+    const tokens = Math.round(Math.max(0, hoursIntoDay - 13) * a.perHour * (1 + index * 0.3) * dayFactor);
     const line = {
       ts: new Date(t + 5 * 60_000).toISOString(),
       provider: a.provider,

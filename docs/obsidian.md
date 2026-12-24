@@ -6,6 +6,8 @@ Ledger's **Usage Export** (README, [Usage history and Obsidian](../README.md#usa
 
 - [Charts](https://github.com/phibr0/obsidian-charts), which provides `window.renderChart`.
 
+<img src="obsidian-usage.png" alt="An Obsidian note charting a week of demo usage: limit used per hour and tokens per day" width="640">
+
 ## Setup
 
 1. Point the export at a file inside the vault, for example `<vault>/_data/ai-usage.jsonl` (create the `_data` folder first).
@@ -44,6 +46,9 @@ if (rows.length === 0) {
     const name = (row) => accounts[row.provider].size > 1
         ? `${row.provider} ${row.account.slice(0, 4)}`
         : row.provider;
+    // Each series gets its own color, readable on dark and light themes.
+    const COLORS = ["#60a5fa", "#f59e0b", "#34d399", "#f472b6", "#a78bfa", "#f87171", "#2dd4bf", "#facc15"];
+    const color = (i) => COLORS[i % COLORS.length];
     // "YYYY-MM-DDTHH" in this computer's local time.
     const pad = (n) => String(n).padStart(2, "0");
     const localHour = (ts) => {
@@ -65,9 +70,11 @@ if (rows.length === 0) {
         type: "line",
         data: {
             labels: hours.map((h) => `${h.slice(5, 10)} ${h.slice(11)}:00`),
-            datasets: Object.entries(limits).map(([label, byHour]) => ({
+            datasets: Object.entries(limits).map(([label, byHour], i) => ({
                 label,
                 data: hours.map((h) => byHour[h] ?? null),
+                borderColor: color(i),
+                backgroundColor: color(i),
                 spanGaps: true,
                 pointRadius: 0,
                 tension: 0.2,
@@ -91,9 +98,10 @@ if (rows.length === 0) {
             type: "bar",
             data: {
                 labels: days.map((d) => d.slice(5)),
-                datasets: Object.entries(tokens).map(([label, byDay]) => ({
+                datasets: Object.entries(tokens).map(([label, byDay], i) => ({
                     label,
                     data: days.map((d) => byDay[d] ?? 0),
+                    backgroundColor: color(i),
                 })),
             },
             options: { scales: { x: { stacked: true }, y: { stacked: true } } },

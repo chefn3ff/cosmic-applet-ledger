@@ -215,7 +215,9 @@ While it is on, the panel that refreshes appends at most one line per account pe
 
 - Use one file per computer. Two machines appending to one synced file cause sync conflicts and lost lines.
 
-[docs/obsidian.md](docs/obsidian.md) has a Dataview block that charts the log on an Obsidian dashboard.
+[docs/obsidian.md](docs/obsidian.md) has a Dataview block that charts the log on an Obsidian dashboard:
+
+<img src="docs/obsidian-usage.png" alt="An Obsidian note charting a week of demo usage: limit used per hour and tokens per day" width="640">
 
 ## How it works
 

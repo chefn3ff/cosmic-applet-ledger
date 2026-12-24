@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- The Obsidian chart block gives each series its own color, readable on a
+  dark theme, and the docs show a screenshot of it from demo data.
+
 ## [0.8.1] - 2026-12-24
 
 ### Changed
