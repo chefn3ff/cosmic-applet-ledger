@@ -60,6 +60,11 @@
     <keyword>Applet</keyword>
   </keywords>
   <releases>
+    <release type="stable" version="0.8.1" date="2026-12-24">
+      <description>
+        <p>Settings now scrolls when it is taller than the popup, so the app name and version are no longer cut off, and the Preferences group folds closed by default to keep the page short.</p>
+      </description>
+    </release>
     <release type="stable" version="0.8.0" date="2026-12-24">
       <description>
         <p>Usage Export: an opt-in hourly usage log (off by default) that a notes app such as Obsidian can chart. The file path is set in the config folder; lines carry usage numbers only, never an email, name, token or key.</p>

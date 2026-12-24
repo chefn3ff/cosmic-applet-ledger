@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.8.1] - 2026-12-24
+
+### Changed
+- PREFERENCES on the Settings page folds closed by default; click its
+  heading to open it. Closed, the page fits the popup without scrolling.
+
+### Fixed
+- The Settings and About pages scroll when taller than the popup, so the
+  app name and version under the logo are no longer cut off.
+
 ## [0.8.0] - 2026-12-24
 
 ### Added
