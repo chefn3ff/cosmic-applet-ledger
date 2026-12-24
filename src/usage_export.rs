@@ -1,0 +1,584 @@
+// SPDX-License-Identifier: MPL-2.0
+
+//! Opt-in usage history export (ISA F9).
+//!
+//! While `usage_export_enabled` is on and `usage_export_path` is set, the
+//! refresh-owner process appends one JSON line per account per clock hour to
+//! that file, so a notes app (Obsidian with Dataview, for example) can chart
+//! usage over time. A line carries usage numbers only: never an email, a
+//! display name, a token, an API key or an API key's name.
+
+use crate::config::Config;
+use crate::model::{ProviderId, UsageSnapshot};
+use chrono::{DateTime, Timelike, Utc};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+
+/// How much of the file's end is read to find this hour's lines.
+const TAIL_BYTES: u64 = 256 * 1024;
+
+/// Serializes the check-then-append within one process, so two accounts'
+/// refreshes finishing together never race on the hourly check.
+static WRITE_LOCK: Mutex<()> = Mutex::new(());
+
+/// The last write error in this process, shown on the settings row.
+static LAST_ERROR: Mutex<Option<String>> = Mutex::new(None);
+
+/// What the configured path resolves to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ExportPath {
+    Unset,
+    Relative,
+    Absolute(PathBuf),
+}
+
+/// Resolves `raw`: empty is unset, `~/` expands to `home`, anything else
+/// must already be absolute.
+#[must_use]
+pub fn resolve_path(raw: &str, home: Option<&Path>) -> ExportPath {
+    let raw = raw.trim();
+    if raw.is_empty() {
+        return ExportPath::Unset;
+    }
+    if let Some(rest) = raw.strip_prefix("~/") {
+        return match home {
+            Some(home) => ExportPath::Absolute(home.join(rest)),
+            None => ExportPath::Relative,
+        };
+    }
+    let path = PathBuf::from(raw);
+    if path.is_absolute() {
+        ExportPath::Absolute(path)
+    } else {
+        ExportPath::Relative
+    }
+}
+
+fn configured_path(config: &Config) -> ExportPath {
+    resolve_path(&config.usage_export_path, dirs::home_dir().as_deref())
+}
+
+/// The one-line description under the settings toggle.
+#[must_use]
+pub fn status_text(config: &Config) -> String {
+    match configured_path(config) {
+        ExportPath::Unset => "No path set".to_string(),
+        ExportPath::Relative => "Path must start with / or ~/".to_string(),
+        ExportPath::Absolute(path) => {
+            if config.usage_export_enabled
+                && let Some(error) = last_error()
+            {
+                return format!("Can't write: {error}");
+            }
+            if path.parent().is_some_and(|parent| !parent.is_dir()) {
+                return "Folder for the usage log doesn't exist".to_string();
+            }
+            let name = path
+                .file_name()
+                .map_or_else(String::new, |name| name.to_string_lossy().into_owned());
+            format!("Hourly usage log to {name}")
+        }
+    }
+}
+
+#[must_use]
+pub fn last_error() -> Option<String> {
+    LAST_ERROR.lock().ok().and_then(|guard| guard.clone())
+}
+
+fn set_last_error(error: Option<String>) {
+    if let Ok(mut guard) = LAST_ERROR.lock() {
+        *guard = error;
+    }
+}
+
+/// One line of the usage log.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ExportLine {
+    pub ts: DateTime<Utc>,
+    pub provider: ProviderId,
+    /// Opaque: the first 12 hex digits of SHA-256 over provider and account id.
+    pub account: String,
+    pub windows: Vec<ExportWindow>,
+    pub cost: Option<ExportCost>,
+    pub tokens_today: Option<u64>,
+    pub credits: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ExportWindow {
+    pub label: String,
+    pub used_percent: f32,
+    pub reset_at: Option<DateTime<Utc>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ExportCost {
+    pub used: f64,
+    pub limit: Option<f64>,
+    pub units: String,
+}
+
+#[must_use]
+pub fn opaque_account(provider: ProviderId, account_id: &str) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(format!("{provider:?}:{account_id}").as_bytes());
+    hasher
+        .finalize()
+        .iter()
+        .take(6)
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+/// Builds the line from a snapshot, copying only usage numbers.
+#[must_use]
+pub fn line_from_snapshot(
+    provider: ProviderId,
+    account_id: &str,
+    snapshot: &UsageSnapshot,
+    now: DateTime<Utc>,
+) -> ExportLine {
+    let credits = if snapshot.credits_by_key.is_empty() {
+        None
+    } else {
+        Some(
+            snapshot
+                .credits_by_key
+                .iter()
+                .fold(0u64, |sum, key| sum.saturating_add(key.credits)),
+        )
+    };
+    ExportLine {
+        ts: now,
+        provider,
+        account: opaque_account(provider, account_id),
+        windows: snapshot
+            .windows
+            .iter()
+            .map(|window| ExportWindow {
+                label: window.label.clone(),
+                used_percent: window.used_percent,
+                reset_at: window.reset_at,
+            })
+            .collect(),
+        cost: snapshot.provider_cost.as_ref().map(|cost| ExportCost {
+            used: cost.used,
+            limit: cost.limit,
+            units: cost.units.clone(),
+        }),
+        tokens_today: snapshot
+            .tokens_by_day
+            .iter()
+            .find(|day| day.is_today)
+            .map(|day| day.token_count),
+        credits,
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Outcome {
+    Disabled,
+    NoPath,
+    AlreadyThisHour,
+    Written,
+}
+
+/// Appends `snapshot`'s line when the export is on and this account has no
+/// line yet in `now`'s clock hour. Called only by the refresh owner after a
+/// successful refresh.
+///
+/// # Errors
+///
+/// Returns a readable reason when the path is relative or the file can't be
+/// read or appended to. The same text is kept for the settings row.
+pub fn record(
+    config: &Config,
+    provider: ProviderId,
+    account_id: &str,
+    snapshot: &UsageSnapshot,
+    now: DateTime<Utc>,
+) -> Result<Outcome, String> {
+    if !config.usage_export_enabled {
+        return Ok(Outcome::Disabled);
+    }
+    let path = match configured_path(config) {
+        ExportPath::Unset => return Ok(Outcome::NoPath),
+        ExportPath::Relative => {
+            let error = "path must start with / or ~/".to_string();
+            set_last_error(Some(error.clone()));
+            return Err(error);
+        }
+        ExportPath::Absolute(path) => path,
+    };
+    let line = line_from_snapshot(provider, account_id, snapshot, now);
+    let result = append_once_per_hour(&path, &line);
+    match &result {
+        Ok(_) => set_last_error(None),
+        Err(error) => set_last_error(Some(error.clone())),
+    }
+    result
+}
+
+fn append_once_per_hour(path: &Path, line: &ExportLine) -> Result<Outcome, String> {
+    let _guard = WRITE_LOCK.lock().map_err(|_| "export lock poisoned")?;
+    let file = open_for_append(path)?;
+    if has_line_this_hour(&file, line)? {
+        return Ok(Outcome::AlreadyThisHour);
+    }
+    let mut bytes = serde_json::to_vec(line).map_err(|error| error.to_string())?;
+    bytes.push(b'\n');
+    // One write on an O_APPEND file: the line lands whole at the end.
+    let mut file = file;
+    file.write_all(&bytes).map_err(|error| error.to_string())?;
+    Ok(Outcome::Written)
+}
+
+/// Opens (creating if missing) without following a symlink, and refuses
+/// anything but a regular file. Never truncates.
+fn open_for_append(path: &Path) -> Result<std::fs::File, String> {
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true).append(true).create(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o644);
+        options.custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW);
+    }
+    let file = options.open(path).map_err(|error| error.to_string())?;
+    let metadata = file.metadata().map_err(|error| error.to_string())?;
+    if !metadata.is_file() {
+        return Err("not a regular file".to_string());
+    }
+    Ok(file)
+}
+
+#[derive(Deserialize)]
+struct LineKey {
+    ts: DateTime<Utc>,
+    provider: ProviderId,
+    account: String,
+}
+
+fn hour_of(ts: DateTime<Utc>) -> Option<DateTime<Utc>> {
+    ts.with_minute(0)?.with_second(0)?.with_nanosecond(0)
+}
+
+fn has_line_this_hour(file: &std::fs::File, line: &ExportLine) -> Result<bool, String> {
+    let mut file = file;
+    let len = file.metadata().map_err(|error| error.to_string())?.len();
+    let start = len.saturating_sub(TAIL_BYTES);
+    file.seek(SeekFrom::Start(start))
+        .map_err(|error| error.to_string())?;
+    let mut reader = BufReader::new(file.take(TAIL_BYTES));
+    if start > 0 {
+        reader
+            .skip_until(b'\n')
+            .map_err(|error| error.to_string())?;
+    }
+    let hour = hour_of(line.ts);
+    for text in reader.lines() {
+        let Ok(text) = text else { continue };
+        let Ok(key) = serde_json::from_str::<LineKey>(&text) else {
+            continue;
+        };
+        if key.provider == line.provider && key.account == line.account && hour_of(key.ts) == hour {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::{
+        DayTokenUsage, KeyCreditUsage, ProviderCost, ProviderIdentity, UsageHeadline, UsageWindow,
+    };
+    use chrono::TimeZone;
+
+    fn snapshot() -> UsageSnapshot {
+        UsageSnapshot {
+            provider: ProviderId::Claude,
+            source: "test".to_string(),
+            updated_at: Utc::now(),
+            headline: UsageHeadline::default(),
+            windows: vec![UsageWindow {
+                label: "Session".to_string(),
+                used_percent: 42.0,
+                reset_at: None,
+                window_seconds: Some(18_000),
+                reset_description: Some("secret-description".to_string()),
+                group: None,
+            }],
+            provider_cost: Some(ProviderCost {
+                used: 1.5,
+                limit: Some(10.0),
+                units: "USD".to_string(),
+            }),
+            extra_usage: None,
+            identity: ProviderIdentity {
+                email: Some("person@example.com".to_string()),
+                account_id: Some("acct-identity-123".to_string()),
+                plan: Some("max".to_string()),
+                display_name: Some("Example Person".to_string()),
+            },
+            tokens_by_day: vec![
+                DayTokenUsage {
+                    date: "2026-12-23".to_string(),
+                    day_label: "Wed".to_string(),
+                    token_count: 5,
+                    is_today: false,
+                },
+                DayTokenUsage {
+                    date: "2026-12-24".to_string(),
+                    day_label: "Thu".to_string(),
+                    token_count: 1234,
+                    is_today: true,
+                },
+            ],
+            tokens_by_model: Vec::new(),
+            credits_by_key: vec![
+                KeyCreditUsage {
+                    key_name: Some("my-secret-key-name".to_string()),
+                    credits: 300,
+                },
+                KeyCreditUsage {
+                    key_name: None,
+                    credits: 200,
+                },
+            ],
+        }
+    }
+
+    fn export_config(dir: &Path, enabled: bool) -> Config {
+        Config {
+            usage_export_enabled: enabled,
+            usage_export_path: dir.join("usage.jsonl").display().to_string(),
+            ..Config::default()
+        }
+    }
+
+    fn at(hour: u32, minute: u32) -> DateTime<Utc> {
+        Utc.with_ymd_and_hms(2026, 12, 24, hour, minute, 0).unwrap()
+    }
+
+    fn lines(dir: &Path) -> Vec<ExportLine> {
+        std::fs::read_to_string(dir.join("usage.jsonl"))
+            .unwrap_or_default()
+            .lines()
+            .map(|line| serde_json::from_str(line).expect("line parses"))
+            .collect()
+    }
+
+    // The export state (lock, last error) is process-wide, so tests that
+    // write serialize on this.
+    static TEST_LOCK: Mutex<()> = Mutex::new(());
+
+    /// C50.1
+    #[test]
+    fn usage_export_is_off_by_default_with_no_path() {
+        let config = Config::default();
+        assert!(!config.usage_export_enabled);
+        assert!(config.usage_export_path.is_empty());
+    }
+
+    /// C50.3
+    #[test]
+    fn usage_export_with_no_path_writes_nothing_and_says_so() {
+        let _guard = TEST_LOCK.lock().unwrap();
+        let config = Config {
+            usage_export_enabled: true,
+            ..Config::default()
+        };
+        let outcome = record(&config, ProviderId::Claude, "a", &snapshot(), at(10, 0));
+        assert_eq!(outcome, Ok(Outcome::NoPath));
+        assert_eq!(status_text(&config), "No path set");
+    }
+
+    /// C50.4
+    #[test]
+    fn usage_export_expands_home_and_refuses_relative_paths() {
+        let home = Path::new("/home/example");
+        assert_eq!(
+            resolve_path("~/vault/ai.jsonl", Some(home)),
+            ExportPath::Absolute(home.join("vault/ai.jsonl"))
+        );
+        assert_eq!(
+            resolve_path("/var/tmp/ai.jsonl", Some(home)),
+            ExportPath::Absolute(PathBuf::from("/var/tmp/ai.jsonl"))
+        );
+        assert_eq!(resolve_path("ai.jsonl", Some(home)), ExportPath::Relative);
+        assert_eq!(resolve_path("", Some(home)), ExportPath::Unset);
+        let config = Config {
+            usage_export_enabled: true,
+            usage_export_path: "vault/ai.jsonl".to_string(),
+            ..Config::default()
+        };
+        assert_eq!(status_text(&config), "Path must start with / or ~/");
+    }
+
+    /// C51.1: one line per account per clock hour, even after a restart
+    /// (the check reads the file, not memory).
+    #[test]
+    fn usage_export_writes_once_per_account_per_hour() {
+        let _guard = TEST_LOCK.lock().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let config = export_config(dir.path(), true);
+        let snap = snapshot();
+        assert_eq!(
+            record(&config, ProviderId::Claude, "a", &snap, at(10, 5)),
+            Ok(Outcome::Written)
+        );
+        assert_eq!(
+            record(&config, ProviderId::Claude, "a", &snap, at(10, 55)),
+            Ok(Outcome::AlreadyThisHour)
+        );
+        // A different account in the same hour gets its own line.
+        assert_eq!(
+            record(&config, ProviderId::Claude, "b", &snap, at(10, 56)),
+            Ok(Outcome::Written)
+        );
+        assert_eq!(
+            record(&config, ProviderId::Claude, "a", &snap, at(11, 0)),
+            Ok(Outcome::Written)
+        );
+        assert_eq!(lines(dir.path()).len(), 3);
+    }
+
+    /// C51.4
+    #[test]
+    fn usage_export_line_has_the_listed_fields() {
+        let line = line_from_snapshot(ProviderId::Claude, "a", &snapshot(), at(9, 30));
+        assert_eq!(line.provider, ProviderId::Claude);
+        assert_eq!(line.account.len(), 12);
+        assert_eq!(line.windows.len(), 1);
+        assert_eq!(line.windows[0].label, "Session");
+        assert!((line.windows[0].used_percent - 42.0).abs() < f32::EPSILON);
+        assert_eq!(line.cost.as_ref().map(|cost| cost.used), Some(1.5));
+        assert_eq!(line.tokens_today, Some(1234));
+        assert_eq!(line.credits, Some(500));
+        let json = serde_json::to_value(&line).unwrap();
+        let keys: Vec<&str> = json
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect();
+        assert_eq!(
+            keys,
+            [
+                "ts",
+                "provider",
+                "account",
+                "windows",
+                "cost",
+                "tokens_today",
+                "credits"
+            ]
+        );
+    }
+
+    /// A8: nothing identifying or secret reaches the bytes.
+    #[test]
+    fn usage_export_line_carries_no_identity_or_key_names() {
+        let line = line_from_snapshot(ProviderId::Claude, "account-id-raw", &snapshot(), at(9, 30));
+        let text = serde_json::to_string(&line).unwrap();
+        for secret in [
+            "person@example.com",
+            "Example Person",
+            "acct-identity-123",
+            "my-secret-key-name",
+            "account-id-raw",
+            "secret-description",
+        ] {
+            assert!(!text.contains(secret), "line leaked {secret}: {text}");
+        }
+    }
+
+    /// A9
+    #[test]
+    fn usage_export_writes_nothing_while_off() {
+        let _guard = TEST_LOCK.lock().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let config = export_config(dir.path(), false);
+        assert_eq!(
+            record(&config, ProviderId::Claude, "a", &snapshot(), at(10, 0)),
+            Ok(Outcome::Disabled)
+        );
+        assert!(!dir.path().join("usage.jsonl").exists());
+    }
+
+    /// C51.5: concurrent appends never interleave.
+    #[test]
+    fn usage_export_parallel_appends_stay_whole_lines() {
+        let _guard = TEST_LOCK.lock().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let config = export_config(dir.path(), true);
+        let snap = snapshot();
+        std::thread::scope(|scope| {
+            for index in 0..16 {
+                let config = &config;
+                let snap = &snap;
+                scope.spawn(move || {
+                    record(
+                        config,
+                        ProviderId::Claude,
+                        &format!("acct-{index}"),
+                        snap,
+                        at(12, 0),
+                    )
+                    .unwrap();
+                });
+            }
+        });
+        assert_eq!(lines(dir.path()).len(), 16);
+    }
+
+    /// C51.6: a symlink is refused, and earlier lines are kept byte for byte.
+    #[test]
+    fn usage_export_refuses_symlinks_and_never_rewrites() {
+        let _guard = TEST_LOCK.lock().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("target.jsonl");
+        std::fs::write(&target, b"").unwrap();
+        std::os::unix::fs::symlink(&target, dir.path().join("usage.jsonl")).unwrap();
+        let config = export_config(dir.path(), true);
+        assert!(record(&config, ProviderId::Claude, "a", &snapshot(), at(10, 0)).is_err());
+        assert_eq!(std::fs::read(&target).unwrap(), b"");
+
+        let dir = tempfile::tempdir().unwrap();
+        let prior = b"{\"not\":\"ours\"}\nnot json at all\n";
+        std::fs::write(dir.path().join("usage.jsonl"), prior).unwrap();
+        let config = export_config(dir.path(), true);
+        record(&config, ProviderId::Claude, "a", &snapshot(), at(10, 0)).unwrap();
+        let after = std::fs::read(dir.path().join("usage.jsonl")).unwrap();
+        assert!(after.starts_with(prior));
+        assert!(after.len() > prior.len());
+    }
+
+    /// C51.7: an unwritable folder returns an error and the row says so.
+    #[test]
+    fn usage_export_unwritable_path_reports_on_the_row() {
+        let _guard = TEST_LOCK.lock().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let config = Config {
+            usage_export_enabled: true,
+            usage_export_path: dir
+                .path()
+                .join("missing-folder/usage.jsonl")
+                .display()
+                .to_string(),
+            ..Config::default()
+        };
+        assert!(record(&config, ProviderId::Claude, "a", &snapshot(), at(10, 0)).is_err());
+        assert!(status_text(&config).starts_with("Can't write:"));
+        // A good write clears the error again.
+        let good = export_config(dir.path(), true);
+        record(&good, ProviderId::Claude, "a", &snapshot(), at(10, 0)).unwrap();
+        assert!(last_error().is_none());
+    }
+}

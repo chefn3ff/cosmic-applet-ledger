@@ -171,6 +171,15 @@ pub struct Config {
     /// the ring switches it to the other service.
     #[serde(default = "default_header_ring_provider")]
     pub header_ring_provider: ProviderId,
+    /// Appends an hourly usage line per account to `usage_export_path`.
+    /// Off by default (F9).
+    #[serde(default)]
+    pub usage_export_enabled: bool,
+    /// Where the usage log goes: an absolute path or one starting with `~/`.
+    /// Set by hand in the config folder; the UI has no field for it. Empty
+    /// by default, so nothing is written until it is set.
+    #[serde(default)]
+    pub usage_export_path: String,
     pub log_level: String,
 }
 
@@ -229,6 +238,8 @@ impl Default for Config {
             fish_ring_enabled: false,
             provider_icon_color: false,
             header_ring_provider: default_header_ring_provider(),
+            usage_export_enabled: false,
+            usage_export_path: String::new(),
             log_level: "info".to_string(),
         }
     }
@@ -780,6 +791,8 @@ pub fn write_changed_config_entries(
         fish_ring_enabled,
         provider_icon_color,
         header_ring_provider,
+        usage_export_enabled,
+        usage_export_path,
         log_level,
     } = new;
 
@@ -843,6 +856,8 @@ pub fn write_changed_config_entries(
     set_changed!(fish_ring_enabled);
     set_changed!(provider_icon_color);
     set_changed!(header_ring_provider);
+    set_changed!(usage_export_enabled);
+    set_changed!(usage_export_path);
     set_changed!(log_level);
 
     tx.commit()
@@ -1064,6 +1079,34 @@ mod tests {
 
         assert!(!migrate_provider_enablement(&ctx, &mut config));
         assert_eq!(config.cursor_enablement, ProviderEnablement::Auto);
+    }
+
+    /// C50.2, C50.5: the export keys are plain config entries. One process
+    /// writes them, another context (a second panel) reads them back, and a
+    /// hand-edited key file in the RON format is read as-is.
+    #[test]
+    fn usage_export_keys_round_trip_and_read_hand_edits() {
+        let ctx = cosmic_config_context(APP_ID, Config::VERSION).unwrap();
+        let old = Config::default();
+        old.write_entry(&ctx).unwrap();
+        let mut new = old.clone();
+        new.usage_export_enabled = true;
+        new.usage_export_path = "/var/tmp/ledger-usage.jsonl".to_string();
+        write_changed_config_entries(&ctx, &old, &new).unwrap();
+
+        let other = cosmic_config_context(APP_ID, Config::VERSION).unwrap();
+        let reloaded = Config::get_entry(&other).expect("reload config");
+        assert!(reloaded.usage_export_enabled);
+        assert_eq!(reloaded.usage_export_path, "/var/tmp/ledger-usage.jsonl");
+
+        let key_file = test_config_root()
+            .join("cosmic")
+            .join(APP_ID)
+            .join(format!("v{}", Config::VERSION))
+            .join("usage_export_path");
+        std::fs::write(&key_file, "\"~/notes/ai-usage.jsonl\"").unwrap();
+        let reloaded = Config::get_entry(&other).expect("reload hand edit");
+        assert_eq!(reloaded.usage_export_path, "~/notes/ai-usage.jsonl");
     }
 
     #[test]

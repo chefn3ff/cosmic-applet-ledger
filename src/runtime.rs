@@ -236,7 +236,8 @@ pub async fn refresh_account(
         .iter()
         .find(|a| a.account_id == account_id)
         .cloned();
-    refresh_provider_account(
+    let started = Utc::now();
+    let result = refresh_provider_account(
         provider,
         enabled,
         previous.as_ref(),
@@ -249,7 +250,51 @@ pub async fn refresh_account(
                 .map(|s| (s.source.clone(), s))
         },
     )
-    .await
+    .await;
+    if config.usage_export_enabled {
+        let export_result = result.clone();
+        let _ = tokio::task::spawn_blocking(move || {
+            export_usage_if_owner(&config, process.as_ref(), &export_result, started);
+        })
+        .await;
+    }
+    result
+}
+
+/// Appends the usage export line (F9) for each account this refresh brought
+/// up to date. Only the refresh-owner process writes, so two panels never
+/// log the same hour twice; a failed refresh writes nothing.
+pub(crate) fn export_usage_if_owner(
+    config: &Config,
+    process: Option<&RefreshProcessContext>,
+    result: &ProviderRefreshResult,
+    started: chrono::DateTime<Utc>,
+) {
+    if process.is_none_or(|process| process.owner_status != "owner") {
+        return;
+    }
+    let now = Utc::now();
+    for account in &result.accounts {
+        let fresh = account.health == ProviderHealth::Ok
+            && account.error.is_none()
+            && account.last_success_at.is_some_and(|at| at >= started);
+        let Some(snapshot) = account.snapshot.as_ref().filter(|_| fresh) else {
+            continue;
+        };
+        if let Err(error) = crate::usage_export::record(
+            config,
+            account.provider,
+            &account.account_id,
+            snapshot,
+            now,
+        ) {
+            tracing::warn!(
+                provider = account.provider.label(),
+                error = %error,
+                "usage export write failed"
+            );
+        }
+    }
 }
 
 fn no_provider_accounts(
@@ -1098,5 +1143,60 @@ mod tests {
         assert_eq!(result.provider.error.as_deref(), Some("Login required"));
         assert_eq!(account.auth_state, AuthState::ActionRequired);
         assert_eq!(account.health, ProviderHealth::Error);
+    }
+
+    /// C51.2, C51.3: only the refresh owner writes, and only for accounts
+    /// this refresh brought up to date.
+    #[test]
+    fn usage_export_only_owner_writes_and_only_fresh_accounts() {
+        use crate::model::{ProviderIdentity, UsageHeadline, UsageSnapshot};
+        let dir = tempfile::tempdir().unwrap();
+        let config = Config {
+            usage_export_enabled: true,
+            usage_export_path: dir.path().join("u.jsonl").display().to_string(),
+            ..Config::default()
+        };
+        let started = Utc::now() - chrono::Duration::seconds(1);
+        let mut account = ProviderAccountRuntimeState::empty(ProviderId::Claude, "acct-1", "label");
+        account.health = ProviderHealth::Ok;
+        account.error = None;
+        account.last_success_at = Some(Utc::now());
+        account.snapshot = Some(UsageSnapshot {
+            provider: ProviderId::Claude,
+            source: "t".to_string(),
+            updated_at: Utc::now(),
+            headline: UsageHeadline::default(),
+            windows: Vec::new(),
+            provider_cost: None,
+            extra_usage: None,
+            identity: ProviderIdentity::default(),
+            tokens_by_day: Vec::new(),
+            tokens_by_model: Vec::new(),
+            credits_by_key: Vec::new(),
+        });
+        let mut failed = account.clone();
+        failed.account_id = "acct-2".to_string();
+        failed.health = ProviderHealth::Error;
+        failed.error = Some("boom".to_string());
+        failed.last_success_at = Some(started - chrono::Duration::hours(2));
+        let result = ProviderRefreshResult {
+            provider: ProviderRuntimeState::empty(ProviderId::Claude),
+            accounts: vec![account, failed],
+        };
+        let non_owner = RefreshProcessContext {
+            process_id: "p2".to_string(),
+            owner_status: "non_owner",
+        };
+        export_usage_if_owner(&config, Some(&non_owner), &result, started);
+        export_usage_if_owner(&config, None, &result, started);
+        assert!(!dir.path().join("u.jsonl").exists());
+
+        let owner = RefreshProcessContext {
+            process_id: "p1".to_string(),
+            owner_status: "owner",
+        };
+        export_usage_if_owner(&config, Some(&owner), &result, started);
+        let text = std::fs::read_to_string(dir.path().join("u.jsonl")).unwrap();
+        assert_eq!(text.lines().count(), 1, "only the fresh account: {text}");
     }
 }

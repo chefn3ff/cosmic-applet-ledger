@@ -159,7 +159,7 @@ To update, pull and run `just install` again, then `pkill -x cosmic-applet-ledge
 
 - **Panel Status Bars**: usage bars in the panel, or just the Ledger icon.
 
-- **OPTIONAL**: **Color Provider Icons** shows logos in their brand colors instead of the default black and white. The ElevenLabs and Fish credit rings follow; each appears once its provider is on.
+- **OPTIONAL**: **Color Provider Icons** shows logos in their brand colors instead of the default black and white. The ElevenLabs and Fish credit rings follow; each appears once its provider is on. **Usage Export** writes an hourly usage log for charts in other apps; see [Usage history and Obsidian](#usage-history-and-obsidian).
 
 ## Where your data lives
 
@@ -189,6 +189,31 @@ Ledger also reads, and never changes:
 Accounts imported from the Grok CLI or OpenCode are never refreshed by Ledger. Refreshing a copied sign-in would rotate it and sign the original tool out, so Ledger keeps no refresh token for them and uses the tool's current token instead. If that token has expired too, the card asks you to open the tool once (or sign in to that provider in Ledger).
 
 Logs never contain credentials or tokens. If you find one that does, please [open an issue](https://github.com/chefn3ff/cosmic-applet-ledger/issues).
+
+## Usage history and Obsidian
+
+Ledger keeps only each account's latest reading. To chart usage over time, turn on **Usage Export** under OPTIONAL and tell Ledger where to write. The path is set in the config folder rather than the popup:
+
+```sh
+echo '"~/Obsidian/MyVault/_data/ai-usage.jsonl"' > \
+  ~/.config/cosmic/io.github.chefn3ff.cosmic-applet-ledger/v600/usage_export_path
+```
+
+The value keeps its double quotes. Use an absolute path or one starting with `~/`; the folder must already exist. Every running Ledger picks up the change, and the setting's row shows the file name, or what is wrong (`No path set`, a relative path, a missing folder, a write error).
+
+While it is on, the panel that refreshes appends at most one line per account per clock hour, after a successful refresh:
+
+```json
+{"ts":"2026-12-24T14:05:12Z","provider":"claude","account":"3f9a1c0b2d4e","windows":[{"label":"Session","used_percent":42.0,"reset_at":"2026-12-24T17:00:00Z"}],"cost":null,"tokens_today":183402,"credits":null}
+```
+
+- `account` is an opaque id (a hash), so two accounts on one provider stay apart. A line never holds an email, a name, a token, an API key or an API key's name.
+
+- `windows` are the limit windows the card shows, `cost` is spend with its limit and units, `tokens_today` is today's token count, and `credits` is the period's credits summed across keys. Each is `null` or empty when the provider doesn't report it.
+
+- Ledger creates the file if it is missing, never follows a symlink and never rewrites a line. A failed write shows on the settings row and never holds up a refresh.
+
+[docs/obsidian.md](docs/obsidian.md) has a Dataview block that charts the log on an Obsidian dashboard.
 
 ## How it works
 

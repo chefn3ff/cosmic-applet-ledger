@@ -224,6 +224,7 @@ pub enum Message {
     SetUsageAmountFormat(UsageAmountFormat),
     SetElevenLabsRingEnabled(bool),
     SetFishRingEnabled(bool),
+    SetUsageExportEnabled(bool),
     SetProviderIconColor(bool),
     /// Header credit ring clicked: show the other service's ring.
     SwitchHeaderRing,
@@ -593,6 +594,9 @@ impl AppModel {
             }
             Message::SetFishRingEnabled(enabled) => {
                 return Some(self.set_fish_ring_enabled(enabled));
+            }
+            Message::SetUsageExportEnabled(enabled) => {
+                return Some(self.set_usage_export_enabled(enabled));
             }
             Message::SetProviderIconColor(enabled) => {
                 return Some(self.set_provider_icon_color(enabled));

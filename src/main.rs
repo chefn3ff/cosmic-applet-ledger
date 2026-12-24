@@ -27,6 +27,7 @@ mod shared_state;
 mod test_support;
 mod updates;
 mod usage_display;
+mod usage_export;
 
 fn main() -> cosmic::iced::Result {
     let requested_languages = i18n_embed::DesktopLanguageRequester::requested_languages();

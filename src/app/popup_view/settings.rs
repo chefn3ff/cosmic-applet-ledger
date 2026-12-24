@@ -422,6 +422,13 @@ fn optional_feature_rows(state: &AppState, config: &Config) -> Vec<Element<'stat
             Message::SetFishRingEnabled,
         ));
     }
+    // F9: the path lives in config (usage_export_path), never in the UI.
+    rows.push(toggle_row(
+        "Usage Export",
+        crate::usage_export::status_text(config),
+        config.usage_export_enabled,
+        Message::SetUsageExportEnabled,
+    ));
     rows
 }
 
@@ -438,16 +445,18 @@ fn elevenlabs_ring_row(enabled: bool) -> Element<'static, Message> {
 /// An OFF/ON preference row with a title and a one-line description.
 fn toggle_row(
     title: &'static str,
-    subtitle: &'static str,
+    subtitle: impl ToString,
     enabled: bool,
     message: fn(bool) -> Message,
 ) -> Element<'static, Message> {
     row![
         cosmic::iced::widget::column![
             widget::text(title).size(14),
-            container(widget::text(subtitle).size(11)).style(|_| widget::container::Style {
-                text_color: Some(Color::from_rgba(1.0, 1.0, 1.0, 0.45)),
-                ..Default::default()
+            container(widget::text(subtitle.to_string()).size(11)).style(|_| {
+                widget::container::Style {
+                    text_color: Some(Color::from_rgba(1.0, 1.0, 1.0, 0.45)),
+                    ..Default::default()
+                }
             })
         ]
         .spacing(2),

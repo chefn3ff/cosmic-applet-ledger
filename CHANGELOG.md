@@ -5,6 +5,16 @@ All notable changes to Ledger are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+- Usage Export (Settings, OPTIONAL, off by default): appends one JSON line
+  per account per hour to a file you name in the config folder
+  (`usage_export_path`), so other apps can chart usage over time. Lines hold
+  usage numbers only, never an email, name, token or key.
+- `docs/obsidian.md`: a Dataview and Charts block that charts the log on an
+  Obsidian dashboard, and `scripts/demo-usage-log.ts` for demo data.
+
 ## [0.7.2] - 2026-12-05
 
 ### Fixed

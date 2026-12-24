@@ -416,6 +416,20 @@ impl AppModel {
         Task::none()
     }
 
+    pub(super) fn set_usage_export_enabled(&mut self, enabled: bool) -> Task<Message> {
+        let previous = self.config.usage_export_enabled;
+        self.write_config(|new_config| {
+            new_config.usage_export_enabled = enabled;
+        });
+        tracing::info!(
+            process_id = %self.process_info.id,
+            previous,
+            enabled,
+            "usage export setting changed"
+        );
+        Task::none()
+    }
+
     pub(super) fn set_fish_ring_enabled(&mut self, enabled: bool) -> Task<Message> {
         let previous = self.config.fish_ring_enabled;
         self.write_config(|new_config| {
