@@ -253,10 +253,12 @@ pub async fn refresh_account(
     .await;
     if config.usage_export_enabled {
         let export_result = result.clone();
-        let _ = tokio::task::spawn_blocking(move || {
+        let export = tokio::task::spawn_blocking(move || {
             export_usage_if_owner(&config, process.as_ref(), &export_result, started);
-        })
-        .await;
+        });
+        // A stalled mount must never hold up the refresh (C51.7): give the
+        // write a few seconds, then let it finish in the background.
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(5), export).await;
     }
     result
 }

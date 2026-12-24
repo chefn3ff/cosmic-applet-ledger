@@ -388,6 +388,10 @@ pub struct AppState {
     #[serde(default)]
     pub provider_accounts: Vec<ProviderAccountRuntimeState>,
     pub updated_at: DateTime<Utc>,
+    /// The refresh owner's last Usage Export error (F9), shared so every
+    /// panel's settings row can show it.
+    #[serde(default)]
+    pub usage_export_error: Option<String>,
 }
 
 #[cfg(test)]

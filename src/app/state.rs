@@ -15,6 +15,7 @@ impl AppState {
                 .collect(),
             provider_accounts: Vec::new(),
             updated_at: Utc::now(),
+            usage_export_error: None,
         }
     }
 

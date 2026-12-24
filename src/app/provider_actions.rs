@@ -37,6 +37,13 @@ impl AppModel {
                     .clone_from(&refreshed_selected_ids);
             });
         }
+        if self.refresh_owner.is_some() {
+            self.state.usage_export_error = self
+                .config
+                .usage_export_enabled
+                .then(crate::usage_export::last_error)
+                .flatten();
+        }
         self.persist_runtime_if_owner("provider_refresh_finished");
         self.consume_shared_refresh_request(refreshed_provider);
         self.selected_provider = select_provider(self.selected_provider, &self.state);
@@ -421,8 +428,10 @@ impl AppModel {
         self.write_config(|new_config| {
             new_config.usage_export_enabled = enabled;
         });
-        // C50.6: leave guidance in the key file the path goes in.
+        // C50.6: leave guidance in the key file the path goes in. Demo mode
+        // never writes config, so it leaves the key file alone too.
         if enabled
+            && !demo_env::is_active()
             && let Some(key_file) = crate::config::config_key_path("usage_export_path")
             && let Err(error) = crate::usage_export::ensure_path_template(&key_file)
         {

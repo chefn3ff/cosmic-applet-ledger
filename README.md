@@ -213,6 +213,8 @@ While it is on, the panel that refreshes appends at most one line per account pe
 
 - Ledger creates the file if it is missing, never follows a symlink and never rewrites a line. A failed write shows on the settings row and never holds up a refresh.
 
+- Use one file per computer. Two machines appending to one synced file cause sync conflicts and lost lines.
+
 [docs/obsidian.md](docs/obsidian.md) has a Dataview block that charts the log on an Obsidian dashboard.
 
 ## How it works

@@ -16,6 +16,8 @@ Ledger's **Usage Export** (README, [Usage history and Obsidian](../README.md#usa
 
 The first lines appear after the next refresh; the charts fill in hour by hour.
 
+Point each computer at its own file. Two machines appending to one synced file (Obsidian Sync, Syncthing, Dropbox) produce sync conflicts and lost lines, so give each computer its own file name, such as `ai-usage-laptop.jsonl`. Obsidian Sync also skips `.jsonl` files unless syncing other file types is turned on in its settings.
+
 ## The block
 
 ````markdown
@@ -42,15 +44,21 @@ if (rows.length === 0) {
     const name = (row) => accounts[row.provider].size > 1
         ? `${row.provider} ${row.account.slice(0, 4)}`
         : row.provider;
+    // "YYYY-MM-DDTHH" in this computer's local time.
+    const pad = (n) => String(n).padStart(2, "0");
+    const localHour = (ts) => {
+        const d = new Date(ts);
+        return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}`;
+    };
 
     // Chart 1: the first limit window (the one the panel shows), hour by hour.
-    const hours = [...new Set(rows.map((r) => r.ts.slice(0, 13)))].sort();
+    const hours = [...new Set(rows.map((r) => localHour(r.ts)))].sort();
     const limits = {};
     for (const row of rows) {
         const window = row.windows[0];
         if (!window) continue;
         const key = `${name(row)} · ${window.label}`;
-        (limits[key] ??= {})[row.ts.slice(0, 13)] = window.used_percent;
+        (limits[key] ??= {})[localHour(row.ts)] = window.used_percent;
     }
     dv.header(4, "Limit used (%)");
     window.renderChart({
@@ -69,12 +77,12 @@ if (rows.length === 0) {
     }, dv.container);
 
     // Chart 2: tokens per day, the day's highest tokens_today per account.
-    const days = [...new Set(rows.map((r) => r.ts.slice(0, 10)))].sort();
+    const days = [...new Set(rows.map((r) => localHour(r.ts).slice(0, 10)))].sort();
     const tokens = {};
     for (const row of rows) {
         if (row.tokens_today == null) continue;
         const byDay = (tokens[name(row)] ??= {});
-        const day = row.ts.slice(0, 10);
+        const day = localHour(row.ts).slice(0, 10);
         byDay[day] = Math.max(byDay[day] ?? 0, row.tokens_today);
     }
     if (Object.keys(tokens).length > 0) {
@@ -95,7 +103,7 @@ if (rows.length === 0) {
 ```
 ````
 
-Days and hours are in UTC, as the log's `ts` is. Providers that report no limit windows (OpenRouter, ElevenLabs, Fish) appear only in the tokens chart, or not at all; their `cost` and `credits` fields are in each line for a chart of your own.
+The log's `ts` is UTC; the charts show days and hours in your computer's local time. Providers that report no limit windows (OpenRouter, ElevenLabs, Fish) appear only in the tokens chart, or not at all; their `cost` and `credits` fields are in each line for a chart of your own.
 
 ## Trying it with demo data
 

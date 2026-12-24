@@ -425,7 +425,7 @@ fn optional_feature_rows(state: &AppState, config: &Config) -> Vec<Element<'stat
     // F9: the path lives in config (usage_export_path), never in the UI.
     rows.push(toggle_row(
         "Usage Export",
-        crate::usage_export::status_text(config),
+        crate::usage_export::status_text(config, state.usage_export_error.as_deref()),
         config.usage_export_enabled,
         Message::SetUsageExportEnabled,
     ));

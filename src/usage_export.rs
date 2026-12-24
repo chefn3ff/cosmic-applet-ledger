@@ -66,15 +66,18 @@ fn configured_path(config: &Config) -> ExportPath {
 /// README, so the popup stays to one short line.
 pub const NOT_WRITING: &str = "Not writing: check usage_export_path";
 
-/// The one-line description under the settings toggle.
+/// The one-line description under the settings toggle. `shared_error` is
+/// the refresh owner's last export error from the shared runtime state, so a
+/// panel that doesn't write still shows when the export is failing.
 #[must_use]
-pub fn status_text(config: &Config) -> String {
+pub fn status_text(config: &Config, shared_error: Option<&str>) -> String {
     if !config.usage_export_enabled {
         return "Hourly usage log for other apps".to_string();
     }
     match configured_path(config) {
         ExportPath::Absolute(path)
-            if last_error().is_none()
+            if shared_error.is_none()
+                && last_error().is_none()
                 && !path.is_dir()
                 && path.parent().is_some_and(Path::is_dir) =>
         {
@@ -123,6 +126,12 @@ pub fn ensure_path_template(key_file: &Path) -> std::io::Result<bool> {
     };
     let mut temp = tempfile::NamedTempFile::new_in(dir)?;
     temp.write_all(PATH_TEMPLATE.as_bytes())?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        temp.as_file()
+            .set_permissions(std::fs::Permissions::from_mode(0o644))?;
+    }
     temp.persist(key_file).map_err(|error| error.error)?;
     Ok(true)
 }
@@ -143,7 +152,8 @@ fn set_last_error(error: Option<String>) {
 pub struct ExportLine {
     pub ts: DateTime<Utc>,
     pub provider: ProviderId,
-    /// Opaque: the first 12 hex digits of SHA-256 over provider and account id.
+    /// Opaque: the first 12 hex digits of SHA-256 over a per-install salt,
+    /// the provider and the account id.
     pub account: String,
     pub windows: Vec<ExportWindow>,
     pub cost: Option<ExportCost>,
@@ -165,10 +175,17 @@ pub struct ExportCost {
     pub units: String,
 }
 
+/// Some account ids are derived from an email, so the hash is salted per
+/// install: without the salt, a guessed email can't be confirmed against a
+/// shared log. The provider goes in by its serialized name, which is stable.
 #[must_use]
-pub fn opaque_account(provider: ProviderId, account_id: &str) -> String {
+pub fn opaque_account(salt: &str, provider: ProviderId, account_id: &str) -> String {
+    let provider = serde_json::to_value(provider)
+        .ok()
+        .and_then(|value| value.as_str().map(str::to_owned))
+        .unwrap_or_default();
     let mut hasher = Sha256::new();
-    hasher.update(format!("{provider:?}:{account_id}").as_bytes());
+    hasher.update(format!("{salt}:{provider}:{account_id}").as_bytes());
     hasher
         .finalize()
         .iter()
@@ -177,9 +194,68 @@ pub fn opaque_account(provider: ProviderId, account_id: &str) -> String {
         .collect()
 }
 
+/// Reads the install's salt, creating it (16 random bytes as hex, mode 0600)
+/// the first time. Two processes racing to create it both end up reading the
+/// one that won.
+///
+/// # Errors
+///
+/// Returns the I/O error when the salt can't be read or created.
+pub fn load_or_create_salt(path: &Path) -> std::io::Result<String> {
+    if let Ok(text) = std::fs::read_to_string(path) {
+        let text = text.trim();
+        if text.len() >= 32 {
+            return Ok(text.to_string());
+        }
+    }
+    let mut bytes = [0u8; 16];
+    std::fs::File::open("/dev/urandom")?.read_exact(&mut bytes)?;
+    let salt: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600).custom_flags(libc::O_NOFOLLOW);
+    }
+    match options.open(path) {
+        Ok(mut file) => {
+            file.write_all(salt.as_bytes())?;
+            Ok(salt)
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+            let text = std::fs::read_to_string(path)?;
+            Ok(text.trim().to_string())
+        }
+        Err(error) => Err(error),
+    }
+}
+
+#[cfg(not(test))]
+fn install_salt() -> Result<String, String> {
+    static SALT: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    if let Some(salt) = SALT.get() {
+        return Ok(salt.clone());
+    }
+    let path = crate::config::paths().state_dir.join("usage-export-salt");
+    let salt = load_or_create_salt(&path)
+        .map_err(|error| format!("can't create the account salt: {error}"))?;
+    Ok(SALT.get_or_init(|| salt).clone())
+}
+
+#[cfg(test)]
+#[allow(clippy::unnecessary_wraps)]
+fn install_salt() -> Result<String, String> {
+    Ok("test-salt".to_string())
+}
+
 /// Builds the line from a snapshot, copying only usage numbers.
 #[must_use]
 pub fn line_from_snapshot(
+    salt: &str,
     provider: ProviderId,
     account_id: &str,
     snapshot: &UsageSnapshot,
@@ -198,7 +274,7 @@ pub fn line_from_snapshot(
     ExportLine {
         ts: now,
         provider,
-        account: opaque_account(provider, account_id),
+        account: opaque_account(salt, provider, account_id),
         windows: snapshot
             .windows
             .iter()
@@ -262,7 +338,14 @@ pub fn record(
         }
         ExportPath::Absolute(path) => path,
     };
-    let line = line_from_snapshot(provider, account_id, snapshot, now);
+    let salt = match install_salt() {
+        Ok(salt) => salt,
+        Err(error) => {
+            set_last_error(Some(error.clone()));
+            return Err(error);
+        }
+    };
+    let line = line_from_snapshot(&salt, provider, account_id, snapshot, now);
     let result = append_once_per_hour(&path, &line);
     match &result {
         Ok(_) => set_last_error(None),
@@ -288,6 +371,16 @@ fn append_once_per_hour(path: &Path, line: &ExportLine) -> Result<Outcome, Strin
 /// Opens (creating if missing) without following a symlink, and refuses
 /// anything but a regular file. Never truncates.
 fn open_for_append(path: &Path) -> Result<std::fs::File, String> {
+    // Check first so a device or FIFO at the path is never opened at all;
+    // the check after the open covers a swap in between.
+    match std::fs::symlink_metadata(path) {
+        Ok(metadata) if !metadata.is_file() => {
+            return Err("not a regular file".to_string());
+        }
+        Ok(_) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error.to_string()),
+    }
     let mut options = std::fs::OpenOptions::new();
     options.read(true).append(true).create(true);
     #[cfg(unix)]
@@ -444,7 +537,7 @@ mod tests {
         };
         let outcome = record(&config, ProviderId::Claude, "a", &snapshot(), at(10, 0));
         assert_eq!(outcome, Ok(Outcome::NoPath));
-        assert_eq!(status_text(&config), NOT_WRITING);
+        assert_eq!(status_text(&config, None), NOT_WRITING);
     }
 
     /// C50.4
@@ -466,7 +559,7 @@ mod tests {
             usage_export_path: "vault/ai.jsonl".to_string(),
             ..Config::default()
         };
-        assert_eq!(status_text(&config), NOT_WRITING);
+        assert_eq!(status_text(&config, None), NOT_WRITING);
         assert!(NOT_WRITING.contains("usage_export_path"));
     }
 
@@ -501,7 +594,7 @@ mod tests {
     /// C51.4
     #[test]
     fn usage_export_line_has_the_listed_fields() {
-        let line = line_from_snapshot(ProviderId::Claude, "a", &snapshot(), at(9, 30));
+        let line = line_from_snapshot("test-salt", ProviderId::Claude, "a", &snapshot(), at(9, 30));
         assert_eq!(line.provider, ProviderId::Claude);
         assert_eq!(line.account.len(), 12);
         assert_eq!(line.windows.len(), 1);
@@ -534,7 +627,13 @@ mod tests {
     /// A8: nothing identifying or secret reaches the bytes.
     #[test]
     fn usage_export_line_carries_no_identity_or_key_names() {
-        let line = line_from_snapshot(ProviderId::Claude, "account-id-raw", &snapshot(), at(9, 30));
+        let line = line_from_snapshot(
+            "test-salt",
+            ProviderId::Claude,
+            "account-id-raw",
+            &snapshot(),
+            at(9, 30),
+        );
         let text = serde_json::to_string(&line).unwrap();
         for secret in [
             "person@example.com",
@@ -624,7 +723,7 @@ mod tests {
             ..Config::default()
         };
         assert!(record(&config, ProviderId::Claude, "a", &snapshot(), at(10, 0)).is_err());
-        assert_eq!(status_text(&config), NOT_WRITING);
+        assert_eq!(status_text(&config, None), NOT_WRITING);
         // A good write clears the error again.
         let good = export_config(dir.path(), true);
         record(&good, ProviderId::Claude, "a", &snapshot(), at(10, 0)).unwrap();
@@ -644,10 +743,10 @@ mod tests {
         };
         assert!(record(&config, ProviderId::Claude, "a", &snapshot(), at(10, 0)).is_err());
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
-        assert_eq!(status_text(&config), NOT_WRITING);
+        assert_eq!(status_text(&config, None), NOT_WRITING);
         let good = export_config(dir.path(), true);
         record(&good, ProviderId::Claude, "a", &snapshot(), at(10, 0)).unwrap();
-        assert_eq!(status_text(&good), "Hourly usage log to usage.jsonl");
+        assert_eq!(status_text(&good, None), "Hourly usage log to usage.jsonl");
     }
 
     /// C50.6: the template goes into a missing or empty key file, and a file
@@ -702,5 +801,54 @@ mod tests {
         std::fs::write(&key_file, filled).unwrap();
         let config = Config::get_entry(&ctx).expect("filled template reads");
         assert_eq!(config.usage_export_path, "~/notes/ai.jsonl");
+    }
+
+    /// A8: the install salt is made once (32 hex, owner-only) and reused, and
+    /// the account hash changes with it, so a guessed id can't be confirmed
+    /// against a shared log without the salt.
+    #[test]
+    fn usage_export_account_hash_is_salted_per_install() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state").join("usage-export-salt");
+        let first = load_or_create_salt(&path).unwrap();
+        assert_eq!(first.len(), 32);
+        assert!(first.chars().all(|c| c.is_ascii_hexdigit()));
+        assert_eq!(load_or_create_salt(&path).unwrap(), first);
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+
+        let a = opaque_account(&first, ProviderId::Cursor, "derived-from-email");
+        assert_eq!(
+            a,
+            opaque_account(&first, ProviderId::Cursor, "derived-from-email")
+        );
+        assert_ne!(
+            a,
+            opaque_account("other-salt", ProviderId::Cursor, "derived-from-email")
+        );
+        assert_eq!(a.len(), 12);
+    }
+
+    /// C50.3: a panel that doesn't write shows the owner's shared error.
+    #[test]
+    fn usage_export_status_shows_the_owners_shared_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = export_config(dir.path(), true);
+        assert_eq!(status_text(&config, Some("Permission denied")), NOT_WRITING);
+    }
+
+    /// C51.6: a FIFO at the path is refused before it is ever opened.
+    #[test]
+    fn usage_export_refuses_a_fifo_without_opening_it() {
+        let _guard = TEST_LOCK.lock().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let fifo = dir.path().join("usage.jsonl");
+        let c_path = std::ffi::CString::new(fifo.display().to_string()).unwrap();
+        // SAFETY: c_path is a valid NUL-terminated path for the call.
+        assert_eq!(unsafe { libc::mkfifo(c_path.as_ptr(), 0o644) }, 0);
+        let config = export_config(dir.path(), true);
+        let error = record(&config, ProviderId::Claude, "a", &snapshot(), at(11, 0)).unwrap_err();
+        assert_eq!(error, "not a regular file");
     }
 }
